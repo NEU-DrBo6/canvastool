@@ -1,0 +1,38 @@
+# CanvasTool
+
+A static web app for working with Canvas course exports (`.imscc`):
+
+- **Review & Edit**: browse a course export by module or by type, and make small edits to pages, assignments (title, description, points, dates), discussions and announcements, the syllabus, quiz descriptions and web links. Then download a package to import back into Canvas.
+- **Compare & Merge**: open two versions of the same course, see every difference down to the word, accept or reject each change, and download the merged result (or open it in the editor).
+
+Everything runs in the browser. Course files are never uploaded, and there is no server or database.
+
+## Keeping the package importable
+
+- Only edited files are rewritten. Untouched entries keep their exact bytes, order and timestamps, because the original archive is re-opened and only overridden entries are replaced.
+- Edits are spliced into the original text (`site/js/splice.js`). For example, a title edit replaces only the text inside `<title>`, and a page edit replaces only what is inside `<body>`.
+- Visual edits keep the original source of every top-level block that was not touched (`site/js/html-chunks.js`).
+- Before download, the package is checked (`site/js/validate.js`): well-formed XML, manifest references and identifiers, module references, points and date formats, and internal links. The same checks run on the original export, and only problems the edits *introduce* block the download.
+
+## Development
+
+No build step. Serve `site/` with any static server, for example:
+
+```sh
+npx serve site
+```
+
+Tests (Node 22+):
+
+```sh
+npm ci
+npm test
+```
+
+To test against a real export, put an `.imscc` file in `Sample/` (git-ignored). The test suite then also round-trips it.
+
+`site/vendor/jszip.min.js` is a vendored copy of JSZip. Update it with `npm run vendor` after bumping the version.
+
+## Deployment
+
+`.github/workflows/pages.yml` runs the tests and publishes `site/` to GitHub Pages on every push to `main`. In the repository settings, under **Pages**, set **Source** to **GitHub Actions**.

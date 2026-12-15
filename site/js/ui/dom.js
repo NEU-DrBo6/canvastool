@@ -1,0 +1,85 @@
+// Tiny DOM helpers for the UI.
+
+export function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'dataset') Object.assign(el.dataset, v);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'html') el.innerHTML = v;
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c === null || c === undefined || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return el;
+}
+
+export function clear(el) {
+  while (el.firstChild) el.removeChild(el.firstChild);
+  return el;
+}
+
+export function debounce(fn, ms) {
+  let t;
+  const wrapped = (...args) => { clearTimeout(t); t = setTimeout(() => fn(...args), ms); };
+  wrapped.flush = (...args) => { clearTimeout(t); return fn(...args); };
+  wrapped.cancel = () => clearTimeout(t);
+  return wrapped;
+}
+
+let busyCount = 0;
+export async function withBusy(message, fn) {
+  const overlay = document.getElementById('busy');
+  const label = document.getElementById('busy-label');
+  busyCount++;
+  label.textContent = message;
+  overlay.hidden = false;
+  try {
+    return await fn((pct) => { label.textContent = `${message} ${Math.round(pct)}%`; });
+  } finally {
+    if (--busyCount === 0) overlay.hidden = true;
+  }
+}
+
+export function toast(message, kind = 'info') {
+  const host = document.getElementById('toasts');
+  const t = h('div', { class: `toast toast-${kind}`, role: 'status' }, message);
+  host.append(t);
+  setTimeout(() => t.classList.add('fade'), 3500);
+  setTimeout(() => t.remove(), 4200);
+}
+
+export function downloadBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// A drop zone + file picker. onFile(file) is called with the chosen File.
+export function dropZone({ title, hint, onFile, accept = '.imscc,.zip' }) {
+  const input = h('input', { type: 'file', accept, hidden: true });
+  const zone = h('label', { class: 'dropzone', tabindex: '0' },
+    h('div', { class: 'dz-icon', 'aria-hidden': 'true' }, '⇧'),
+    h('div', { class: 'dz-title' }, title),
+    h('div', { class: 'dz-hint' }, hint || 'Drop a Canvas export (.imscc) here, or click to choose a file.'),
+    input,
+  );
+  input.addEventListener('change', () => { if (input.files[0]) onFile(input.files[0]); input.value = ''; });
+  zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    zone.classList.remove('over');
+    const f = e.dataTransfer.files[0];
+    if (f) onFile(f);
+  });
+  return zone;
+}

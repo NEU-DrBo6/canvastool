@@ -1,0 +1,14 @@
+{
+  "name": "canvas-tool",
+  "private": true,
+  "type": "module",
+  "description": "Static browser tool to review, edit and compare Canvas course exports (.imscc).",
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "vendor": "node scripts/vendor.js"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "jszip": "^3.10.2"
+  }
+}

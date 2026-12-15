@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CanvasTool: review, edit and compare Canvas exports</title>
+<meta name="description" content="Review and edit Canvas course exports (.imscc) in your browser, compare two versions and merge changes. No uploads.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c43b2f'/%3E%3Cpath d='M9 10h14M9 16h14M9 22h9' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo" aria-hidden="true"></span>CanvasTool</div>
+  <nav class="mainnav" aria-label="Sections">
+    <button type="button" data-view="edit">Review &amp; Edit</button>
+    <button type="button" data-view="compare">Compare &amp; Merge</button>
+    <button type="button" data-view="help">Help</button>
+  </nav>
+  <div class="privacy muted small">Files stay in your browser</div>
+</header>
+
+<main>
+  <section id="view-edit" class="view"></section>
+  <section id="view-compare" class="view" hidden></section>
+  <section id="view-help" class="view help" hidden>
+    <article class="prose">
+      <h1>How to use CanvasTool</h1>
+      <h2>1. Export from Canvas</h2>
+      <p>In your course, go to <strong>Settings &rarr; Export Course Content</strong>, choose <strong>Course</strong> and click <strong>Create Export</strong>. Download the <code>.imscc</code> file when it is ready.</p>
+      <h2>2. Review and edit</h2>
+      <p>Open the file under <strong>Review &amp; Edit</strong>. Browse by module or by type. For pages, assignments, discussions, announcements, the syllabus and quiz descriptions you can edit the text, either visually or as HTML. Assignments also let you change the title, points and dates. Web links let you change title and URL.</p>
+      <p>The <strong>Changes</strong> tab of each item, and the change counter at the top, show exactly what differs from the original file.</p>
+      <h2>3. Compare two versions</h2>
+      <p>Under <strong>Compare &amp; Merge</strong>, open a base version (A) and a new version (B). Every difference is listed. Text files are split into individual changes you can accept or reject one at a time. The result is A plus the changes you accepted. You can download it, or open it in the editor for further tweaks.</p>
+      <p>When B adds a page, assignment or file, the manifest (<code>imsmanifest.xml</code>) and often <code>course_settings/module_meta.xml</code> change too. Accept those matching changes as well; the <em>related changes</em> button does this for you.</p>
+      <h2>4. Import back into Canvas</h2>
+      <p>Download the package. In Canvas, go to <strong>Settings &rarr; Import Course Content</strong>, choose <strong>Canvas Course Export Package</strong> and upload the file. Importing into a course that already has the content updates the matching items. Try a sandbox course first if you are unsure.</p>
+      <h2>How your package is kept safe</h2>
+      <ul>
+        <li><strong>Untouched files stay identical.</strong> Only files you edited are rewritten. Every other file keeps its exact bytes, name and position in the archive.</li>
+        <li><strong>Edits are surgical.</strong> Changing an assignment title replaces only the text inside <code>&lt;title&gt;</code>. Editing a page replaces only what is inside <code>&lt;body&gt;</code>, so Canvas metadata in the page header is kept. Visual edits keep the original source of every paragraph you did not touch.</li>
+        <li><strong>Checked before download.</strong> The package is checked for well-formed XML, a consistent manifest, valid points and dates, and broken internal links. Problems that were already in the original export are listed separately and do not block you; new errors do.</li>
+        <li><strong>Nothing is uploaded.</strong> The site is static. Your course files are processed entirely in your browser.</li>
+      </ul>
+      <h2>Limits</h2>
+      <ul>
+        <li>Quiz questions, rubrics, module order and files are read-only.</li>
+        <li>Module item titles are stored separately from page titles; renaming a page does not rename its module entry.</li>
+        <li>Pasting in the visual editor inserts plain text, to keep stray formatting out of Canvas.</li>
+      </ul>
+    </article>
+  </section>
+</main>
+
+<dialog id="dialog">
+  <div id="dialog-body"></div>
+  <div id="dialog-actions" class="dialog-actions"></div>
+</dialog>
+<div id="busy" class="busy" hidden><div class="busy-box"><span class="spinner" aria-hidden="true"></span><span id="busy-label">Working&hellip;</span></div></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="vendor/jszip.min.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
