@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CanvasTool: review, edit and compare Canvas exports</title>
-<meta name="description" content="Review and edit Canvas course exports (.imscc) in your browser, compare two versions and merge changes. No uploads.">
+<title>CanvasTool: review and compare Canvas exports</title>
+<meta name="description" content="Review Canvas course exports (.imscc) in your browser, make small text edits, compare two versions and merge changes. No uploads.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c43b2f'/%3E%3Cpath d='M9 10h14M9 16h14M9 22h9' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/app.css">
 </head>
@@ -25,14 +25,16 @@
   <section id="view-help" class="view help" hidden>
     <article class="prose">
       <h1>How to use CanvasTool</h1>
+      <p>CanvasTool is mainly a <strong>viewer</strong> for Canvas course exports. You can make small text edits, such as fixing a typo, a link, a title, points or a date. You cannot change the structure of the course: adding, deleting or moving items and modules, quiz questions, rubrics, files and course settings all stay as they are. Make those changes in Canvas and export again.</p>
       <h2>1. Export from Canvas</h2>
       <p>In your course, go to <strong>Settings &rarr; Export Course Content</strong>, choose <strong>Course</strong> and click <strong>Create Export</strong>. Download the <code>.imscc</code> file when it is ready.</p>
       <h2>2. Review and edit</h2>
-      <p>Open the file under <strong>Review &amp; Edit</strong>. The syllabus is always at the top of the navigation; below it, browse by module, assignments, files or all content. Drag the edge of the navigation to make it wider or narrower. Items with a due date (assignments, graded discussions, quizzes) or a to-do date (pages) show it as a badge; past dates are greyed out. For pages, assignments, discussions, announcements, the syllabus and quiz descriptions you can edit the text, either visually or as HTML. Assignments also let you change the title, points and dates. Web links let you change title and URL. To rename a module, hover its heading in the Modules tab and click ✎.</p>
+      <p>Open the file under <strong>Review &amp; Edit</strong>. The syllabus is always at the top of the navigation; below it, browse by module, assignments, rubrics, files or all content. Drag the edge of the navigation to make it wider or narrower. Items with a due date (assignments, graded discussions, quizzes) or a to-do date (pages) show it as a badge; past dates are greyed out. For pages, assignments, discussions, announcements, the syllabus and quiz descriptions you can edit the text, either visually or as HTML. Assignments also let you change the title, points and dates. Web links let you change title and URL. To rename a module, hover its heading in the Modules tab and click ✎.</p>
+      <p><strong>Rubrics</strong> are shown read-only, under the assignment or graded discussion that uses them and in the Rubrics tab. Each rubric lists the items that use it. A warning appears when a rubric's total differs from the assignment's points, or when an item points to a rubric that is missing from the export.</p>
       <p>The <strong>Changes</strong> tab of each item, and the change counter at the top, show exactly what differs from the original file.</p>
       <p><strong>Your edits are saved as you type</strong>, in this browser only (nothing is uploaded). If the tab closes or the browser crashes, open CanvasTool again and choose <strong>Resume</strong> on the start page, or open the same export again and restore the edits. The saved copy is deleted once you download the package, or when you discard it.</p>
       <h2>3. Compare two versions</h2>
-      <p>Under <strong>Compare &amp; Merge</strong>, open a base version (A) and a new version (B). Every difference is listed. Text files are split into individual changes you can accept or reject one at a time. After each decision the next undecided change opens. The result is A plus the changes you accepted. You can download it, or open it in the editor for further tweaks.</p>
+      <p>Under <strong>Compare &amp; Merge</strong>, open a base version (A) and a new version (B). Every difference is listed. Text files are split into individual changes you can accept or reject one at a time. Rubrics, quiz questions and course settings (<code>course_settings/*.xml</code> other than <code>module_meta.xml</code>) are the exception: each of those files is accepted or rejected as a whole, because taking only some of its lines could leave mismatched IDs or points. Their changes are still shown, and for rubrics a short list names each rubric that was added, changed or removed. After each decision the next undecided change opens. The result is A plus the changes you accepted. You can download it, or open it in the editor for further tweaks.</p>
       <p>Pages, assignments and other HTML content open <strong>side by side</strong>, with removed text in red, added text in green and changed paragraphs in yellow. Use <strong>Next change</strong> to step through them, or switch to <strong>Source changes</strong> to accept or reject single changes.</p>
       <p>Module names, module items and their order live in <code>imsmanifest.xml</code> and <code>course_settings/module_meta.xml</code>. <strong>Course structure</strong>, at the top of the list, describes those changes in plain words (for example “Module renamed: Week 1 → Week One”) and accepts or rejects them in both files at once.</p>
       <p>When B adds a page, assignment or file, the manifest (<code>imsmanifest.xml</code>) and often <code>course_settings/module_meta.xml</code> change too. Accept those matching changes as well; the <em>related changes</em> button does this for you.</p>
@@ -53,7 +55,9 @@
       </ul>
       <h2>Limits</h2>
       <ul>
-        <li>Quiz questions, rubrics, module order and files are read-only.</li>
+        <li>CanvasTool does not change course structure: items and modules cannot be added, deleted or moved.</li>
+        <li>Quiz questions, rubrics, files, external tools and course settings are read-only.</li>
+        <li>Compare &amp; Merge carries over changes made in Canvas (including structural ones) from version B, but cannot create new ones.</li>
         <li>Module item titles are stored separately from page titles; renaming a page does not rename its module entry.</li>
         <li>Pasting in the visual editor inserts plain text, to keep stray formatting out of Canvas.</li>
       </ul>

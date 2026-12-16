@@ -20,8 +20,64 @@ export const KIND_LABELS = {
   lti: 'External tool',
   file: 'File',
   module: 'Module',
+  rubric: 'Rubric',
   other: 'Other',
 };
+
+/* ---- rubrics (read-only) ---- */
+
+export const RUBRICS = 'course_settings/rubrics.xml';
+
+// Parses course_settings/rubrics.xml into a Map of identifier -> rubric.
+// Rubrics are never written back: the file keeps its exact bytes.
+// Every value is plain text (textContent), never HTML.
+export function parseRubrics(xml) {
+  const out = new Map();
+  if (!xml) return out;
+  const { doc } = parseXml(xml);
+  if (!doc) return out;
+  const text = (el, name) => { const c = firstChildByName(el, name); return c ? c.textContent.trim() : ''; };
+  const num = (el, name) => { const v = parseFloat(text(el, name)); return Number.isFinite(v) ? v : null; };
+  const flag = (el, name) => text(el, name) === 'true';
+  for (const r of childrenByName(doc.documentElement, 'rubric')) {
+    const id = r.getAttribute('identifier');
+    if (!id) continue;
+    const criteria = childrenByName(firstChildByName(r, 'criteria'), 'criterion').map((c) => ({
+      description: text(c, 'description'),
+      longDescription: text(c, 'long_description'),
+      points: num(c, 'points'),
+      ignoreForScoring: flag(c, 'ignore_for_scoring'),
+      ratings: childrenByName(firstChildByName(c, 'ratings'), 'rating').map((x) => ({
+        description: text(x, 'description'),
+        longDescription: text(x, 'long_description'),
+        points: num(x, 'points'),
+      })),
+    }));
+    out.set(id, {
+      id,
+      title: text(r, 'title') || 'Untitled rubric',
+      points: num(r, 'points_possible'),
+      hidePoints: flag(r, 'hide_points'),
+      hideScoreTotal: flag(r, 'hide_score_total'),
+      freeForm: flag(r, 'free_form_criterion_comments'),
+      criteria,
+    });
+  }
+  return out;
+}
+
+// The rubric an assignment or graded discussion uses. For a discussion it sits
+// inside the nested <assignment> element, so a plain search is used.
+function rubricRef(xml) {
+  const m = xml && /<rubric_identifierref>\s*([^<\s]+)\s*<\/rubric_identifierref>/.exec(xml);
+  return m ? m[1] : null;
+}
+
+export function pointsPossible(xml) {
+  const m = xml && /<points_possible>\s*([^<\s]+)\s*<\/points_possible>/.exec(xml);
+  const v = m ? parseFloat(m[1]) : NaN;
+  return Number.isFinite(v) ? v : null;
+}
 
 export const KIND_ORDER = ['syllabus', 'page', 'assignment', 'discussion', 'announcement', 'quiz', 'link', 'lti', 'file', 'other'];
 
@@ -247,6 +303,7 @@ export async function buildCourse(pkg) {
           kind: 'assignment', resourceId: r.id, title: getXmlChildText(xml, 'title') || r.id, due: findDue(xml),
           paths: [htmlPath, settings], state: await safe(async () => getXmlChildText(xml, 'workflow_state')),
           fields, body: htmlPath ? htmlBody(htmlPath) : null,
+          rubricRef: rubricRef(xml), gradedIn: settings,
           note: htmlPath ? null : 'This assignment has no description file in the export.',
         });
       } else if (t === 'imsdt_xmlv1p1') {
@@ -272,6 +329,7 @@ export async function buildCourse(pkg) {
           kind: isAnn ? 'announcement' : 'discussion', resourceId: r.id, due: isAnn ? null : findDue(metaXml),
           title: getXmlChildText(topicXml, 'title') || r.id, paths: [topicPath, metaPath],
           fields: [titleField], body: hasXmlChild(topicXml, 'text') ? xmlHtmlBody(topicPath, 'text') : null,
+          rubricRef: isAnn ? null : rubricRef(metaXml), gradedIn: metaPath,
         });
       } else if (t.startsWith('imsqti')) {
         const metaRes = r.deps.map((d) => res.get(d)).find((d) => d && d.href && /assessment_meta\.xml$/.test(d.href));
@@ -335,7 +393,20 @@ export async function buildCourse(pkg) {
   const byIdentifier = new Map();
   for (const it of items) if (it.resourceId) byIdentifier.set(it.resourceId, it);
 
-  return { title: manifest.title || pkg.name, manifest, items, modules, byResource, pagesBySlug, byIdentifier };
+  // Rubrics: read-only entries for the Rubrics tab, linked both ways with the
+  // items that use them. A broken file or link never stops the course opening.
+  const rubricMap = pkg.has(RUBRICS) ? await safe(async () => parseRubrics(await pkg.readText(RUBRICS)), new Map()) : new Map();
+  const rubrics = [...rubricMap.values()].map((rubric) => ({
+    kind: 'rubric', key: 'rubric:' + rubric.id, title: rubric.title, paths: [], fields: [], body: null, rubric, usedBy: [],
+  }));
+  const rubricById = new Map(rubrics.map((r) => [r.rubric.id, r]));
+  for (const it of items) {
+    if (!it.rubricRef) continue;
+    it.rubricEntry = rubricById.get(it.rubricRef) || null;
+    if (it.rubricEntry) it.rubricEntry.usedBy.push(it);
+  }
+
+  return { title: manifest.title || pkg.name, manifest, items, modules, byResource, pagesBySlug, byIdentifier, rubrics };
 }
 
 // Friendly label for a path, used in diff and validation lists.
@@ -347,6 +418,7 @@ export function describePath(course, path) {
   }
   if (path === 'imsmanifest.xml') return 'Package manifest';
   if (path === 'course_settings/module_meta.xml') return 'Modules: names, order and items';
+  if (path === RUBRICS) return 'Rubrics';
   if (path.startsWith('course_settings/')) return 'Course settings: ' + path.slice(16);
   return path;
 }

@@ -2,7 +2,7 @@
 
 import { h, clear, debounce, withBusy, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { CanvasPackage } from '../package.js';
-import { buildCourse, KIND_LABELS, KIND_ORDER, describePath, parseCanvasDate } from '../course.js';
+import { buildCourse, KIND_LABELS, KIND_ORDER, describePath, parseCanvasDate, RUBRICS, pointsPossible } from '../course.js';
 import { validateAgainstOriginal } from '../validate.js';
 import { lineDiff } from '../diff.js';
 import { formatBytes, isTextPath, parseXml, descendantsByName } from '../util.js';
@@ -47,8 +47,19 @@ export class EditorView {
     clear(this.root);
     this.root.append(h('div', { class: 'start' },
       h('div', { class: 'start-text' },
-        h('h1', {}, 'Review and edit a Canvas export'),
-        h('p', {}, 'Open a course export (.imscc) to browse its pages, assignments, discussions and quizzes, fix typos or links, then download a package you can import back into Canvas.'),
+        h('h1', {}, 'Review a Canvas export'),
+        h('p', {}, 'Open a course export (.imscc) to read through the whole course: modules, pages, assignments, rubrics, discussions and quizzes. CanvasTool is mainly a viewer. You can fix small things in the text, then download a package to import back into Canvas.'),
+        h('div', { class: 'scope' },
+          h('div', { class: 'scope-yes' }, h('h2', {}, 'You can change'),
+            h('ul', {},
+              h('li', {}, 'Text of pages, assignments, discussions, announcements, the syllabus and quiz descriptions'),
+              h('li', {}, 'Titles, points and dates of assignments'),
+              h('li', {}, 'Module names, web link titles and URLs'))),
+          h('div', { class: 'scope-no' }, h('h2', {}, 'Change in Canvas instead'),
+            h('ul', {},
+              h('li', {}, 'Adding, deleting or moving items and modules'),
+              h('li', {}, 'Quiz questions and rubrics'),
+              h('li', {}, 'Files, external tools and course settings')))),
         h('ul', { class: 'bullets' },
           h('li', {}, 'Everything happens in your browser. The file is never uploaded anywhere.'),
           h('li', {}, 'Only the files you edit change. Every other file in the package is written back byte-for-byte.'),
@@ -166,7 +177,7 @@ export class EditorView {
 
     this.search = h('input', { type: 'search', class: 'input', placeholder: 'Filter by title…', 'aria-label': 'Filter content' });
     this.search.addEventListener('input', () => this.renderOutline());
-    const modes = [['modules', 'Modules'], ['assignments', 'Assignments'], ['files', 'Files'], ['all', 'All content']];
+    const modes = [['modules', 'Modules'], ['assignments', 'Assignments'], ['rubrics', 'Rubrics'], ['files', 'Files'], ['all', 'All']];
     const seg = h('div', { class: 'seg seg-fill', role: 'tablist', 'aria-label': 'Browse by' },
       modes.map(([m, label]) => h('button', {
         type: 'button', role: 'tab', class: 'seg-btn', 'aria-selected': String(this.outlineMode === m),
@@ -213,7 +224,9 @@ export class EditorView {
 
   // Course items plus the module rename entries, by key.
   findByKey(key) {
-    return this.course.items.find((i) => i.key === key) || this.course.modules.map((m) => m.edit).find((e) => e && e.key === key);
+    return this.course.items.find((i) => i.key === key)
+      || this.course.rubrics.find((r) => r.key === key)
+      || this.course.modules.map((m) => m.edit).find((e) => e && e.key === key);
   }
 
   moduleSummary(mod) {
@@ -261,11 +274,15 @@ export class EditorView {
         const det = h('details', { class: 'ol-module', open: true }, this.moduleSummary(mod), rows);
         this.outline.append(det);
       }
-      if (!this.course.modules.length) empty('This export has no modules. Use “All content”.');
+      if (!this.course.modules.length) empty('This export has no modules. Use “All”.');
     } else if (this.outlineMode === 'assignments') {
       const its = ofKind('assignment');
       this.outline.append(...its.map((i) => this.outlineEntry(i)));
       if (!its.length) empty(q ? 'No assignments match.' : 'This export has no assignments.');
+    } else if (this.outlineMode === 'rubrics') {
+      const its = this.course.rubrics.filter((r) => match(r.title)).sort(byTitle);
+      this.outline.append(...its.map((r) => this.outlineEntry(r)));
+      if (!its.length) empty(q ? 'No rubrics match.' : 'This export has no rubrics.');
     } else if (this.outlineMode === 'files') {
       // Group by folder, with the folder path as the heading and the file name as the label.
       const folders = new Map();
@@ -345,7 +362,7 @@ export class EditorView {
       h('div', {}, h('span', { class: 'badge kind-' + it.kind }, KIND_LABELS[it.kind]),
         it.state && it.state !== 'active' && it.state !== 'published' ? h('span', { class: 'badge badge-state' }, it.state) : null, modBadge),
       titleEl,
-      h('div', { class: 'item-paths muted small' }, it.paths.join(' · ')),
+      h('div', { class: 'item-paths muted small' }, (it.kind === 'rubric' ? [RUBRICS] : it.paths).join(' · ')),
       h('div', { class: 'item-actions' }, revertBtn)));
     if (it.note) this.pane.append(h('p', { class: 'note' }, it.note));
 
@@ -380,6 +397,8 @@ export class EditorView {
     if (it.body) this.renderBody(it);
     else if (it.kind === 'file') await this.renderFile(it);
     if (it.kind === 'quiz') await this.renderQuizQuestions(it);
+    if (it.kind === 'rubric') await this.renderRubricPage(it);
+    else if (it.rubricRef) await this.renderRubricSection(it);
     if (!it.body && it.paths.some((p) => this.pkg.isModified(p))) this.pane.append(this.changesFor(it.paths));
   }
 
@@ -461,6 +480,63 @@ export class EditorView {
     }
     box.append(ol);
     this.pane.append(box);
+  }
+
+  /* ---- rubrics: shown read-only, rubrics.xml is never written ---- */
+
+  // Points the item is graded out of, read live so a Points edit is reflected.
+  async gradePoints(it) {
+    if (!it.gradedIn || !this.pkg.has(it.gradedIn)) return null;
+    return pointsPossible(await this.pkg.readText(it.gradedIn));
+  }
+
+  pointsWarning(rubric, points, it) {
+    if (rubric.points === null || points === null || Math.abs(rubric.points - points) < 1e-9) return null;
+    return h('p', { class: 'note note-warn' },
+      `The rubric totals ${fmtPoints(rubric.points)}, but ${it ? `“${it.title}”` : 'the assignment'} is worth ${fmtPoints(points)}. `
+      + 'Canvas grades out of the assignment’s points. If that is not intended, change the points here or the rubric in Canvas.');
+  }
+
+  itemLink(it) {
+    return h('button', { type: 'button', class: 'linklike', onclick: () => this.openItem(it) }, it.title);
+  }
+
+  // Below an assignment or graded discussion.
+  async renderRubricSection(it) {
+    const entry = it.rubricEntry;
+    if (!entry) {
+      this.pane.append(h('p', { class: 'note note-warn rubric-gap' },
+        'This item uses a rubric that is not in this export, so it cannot be shown. Canvas may not reconnect it on import.'));
+      return;
+    }
+    const r = entry.rubric;
+    const others = entry.usedBy.filter((x) => x !== it);
+    const box = h('details', { class: 'rubric-box' },
+      h('summary', {}, `Rubric: ${r.title} (${fmtPoints(r.points)}, read-only)`));
+    const warn = this.pointsWarning(r, await this.gradePoints(it));
+    if (warn) box.append(warn);
+    if (others.length) box.append(h('p', { class: 'muted small' }, 'Also used by: ', others.map((o, i) => [i ? ', ' : '', this.itemLink(o)])));
+    box.append(rubricTable(r), h('p', { class: 'muted small' }, 'Rubrics are read-only here. Change them in Canvas.'));
+    if (warn) box.open = true;
+    this.pane.append(box);
+  }
+
+  // A rubric opened from the Rubrics tab.
+  async renderRubricPage(it) {
+    const r = it.rubric;
+    this.pane.append(h('p', { class: 'note' }, 'Rubrics are read-only here. Change them in Canvas; this export keeps them exactly as they are.'));
+    const facts = [fmtPoints(r.points), `${r.criteria.length} criteri${r.criteria.length === 1 ? 'on' : 'a'}`];
+    if (r.hidePoints) facts.push('points hidden from students');
+    else if (r.hideScoreTotal) facts.push('total hidden from students');
+    if (r.freeForm) facts.push('free-form comments');
+    const used = h('div', { class: 'rubric-used' }, h('strong', {}, 'Used by: '),
+      it.usedBy.length ? it.usedBy.map((o, i) => [i ? ', ' : '', this.itemLink(o)]) : h('span', { class: 'muted' }, 'nothing in this export'));
+    this.pane.append(h('p', { class: 'muted' }, facts.join(' · ')), used);
+    for (const o of it.usedBy) {
+      const warn = this.pointsWarning(r, await this.gradePoints(o), o);
+      if (warn) this.pane.append(warn);
+    }
+    this.pane.append(rubricTable(r));
   }
 
   changesFor(paths) {
@@ -613,4 +689,31 @@ function dueBadge(due) {
   const short = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
   const long = d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   return h('span', { class: 'due-badge' + (due.label === 'To do' ? ' due-todo' : '') + (d < now ? ' due-past' : ''), title: `${due.label === 'To do' ? 'To-do date' : 'Due'}: ${long}` }, short);
+}
+
+function fmtPoints(n) {
+  if (n === null || n === undefined) return '– pts';
+  const v = Number.isInteger(n) ? String(n) : String(+n.toFixed(2));
+  return `${v} pt${n === 1 ? '' : 's'}`;
+}
+
+// Criteria × ratings, like Canvas shows it. All rubric text goes in as text
+// nodes (never as HTML), so nothing in a rubric can run or inject markup.
+function rubricTable(r) {
+  const rows = r.criteria.map((c) => h('tr', {},
+    h('th', { scope: 'row', class: 'rb-crit' },
+      h('div', { class: 'rb-desc' }, c.description || '(no description)'),
+      c.longDescription ? h('div', { class: 'rb-long' }, c.longDescription) : null,
+      c.ignoreForScoring ? h('div', { class: 'muted small' }, 'Not scored') : null),
+    h('td', { class: 'rb-ratings' }, h('div', { class: 'rb-rating-row' },
+      c.ratings.length ? c.ratings.map((x) => h('div', { class: 'rb-rating' },
+        h('div', { class: 'rb-rpts' }, fmtPoints(x.points)),
+        h('div', { class: 'rb-desc' }, x.description),
+        x.longDescription ? h('div', { class: 'rb-long' }, x.longDescription) : null))
+        : h('span', { class: 'muted small' }, 'No ratings'))),
+    h('td', { class: 'rb-pts' }, fmtPoints(c.points))));
+  return h('div', { class: 'rubric-wrap' }, h('table', { class: 'rubric' },
+    h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Criteria'), h('th', { scope: 'col' }, 'Ratings'), h('th', { scope: 'col', class: 'rb-pts' }, 'Pts'))),
+    h('tbody', {}, rows),
+    h('tfoot', {}, h('tr', {}, h('td', { colspan: '3' }, `Total: ${fmtPoints(r.points)}`)))));
 }

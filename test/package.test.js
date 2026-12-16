@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { CanvasPackage } from '../site/js/package.js';
-import { buildCourse, parseCanvasDate } from '../site/js/course.js';
+import { buildCourse, parseCanvasDate, parseRubrics, RUBRICS } from '../site/js/course.js';
 import { validateAgainstOriginal } from '../site/js/validate.js';
-import { comparePackages, MergeState, structureChanges } from '../site/js/compare.js';
+import { comparePackages, MergeState, structureChanges, relatedBlocks, isWholeFile } from '../site/js/compare.js';
 
 const MANIFEST = `<?xml version="1.0" encoding="UTF-8"?>
 <manifest identifier="gm" xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1">
@@ -71,12 +71,37 @@ const MODULE_META = `<?xml version="1.0" encoding="UTF-8"?>
 </modules>
 `;
 
-async function makeSample({ moduleMeta = MODULE_META } = {}) {
+const RUBRICS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rubrics xmlns="http://canvas.instructure.com/xsd/cccv1p0">
+  <rubric identifier="grub">
+    <title>Essay &amp; style</title>
+    <points_possible>20.0</points_possible>
+    <hide_points>false</hide_points>
+    <criteria>
+      <criterion>
+        <criterion_id>_1</criterion_id>
+        <points>20.0</points>
+        <description>Argument</description>
+        <long_description>Line one
+&lt;script&gt;alert(1)&lt;/script&gt;</long_description>
+        <ratings>
+          <rating><description>Full</description><points>20.0</points><long_description>Clear thesis</long_description></rating>
+          <rating><description>None</description><points>0.0</points></rating>
+        </ratings>
+      </criterion>
+    </criteria>
+  </rubric>
+  <rubric identifier="gunused"><title>Spare</title><points_possible>5</points_possible><criteria/></rubric>
+</rubrics>
+`;
+
+async function makeSample({ moduleMeta = MODULE_META, settings = SETTINGS, rubrics = null } = {}) {
   const z = new JSZip();
   z.file('imsmanifest.xml', MANIFEST);
   z.file('wiki_content/welcome.html', PAGE);
   z.file('gasg/essay.html', ESSAY);
-  z.file('gasg/assignment_settings.xml', SETTINGS);
+  z.file('gasg/assignment_settings.xml', settings);
+  if (rubrics) z.file(RUBRICS, rubrics);
   z.file('web_resources/pic.png', new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]), { binary: true });
   if (moduleMeta) z.file('course_settings/module_meta.xml', moduleMeta);
   return z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
@@ -277,6 +302,91 @@ test('due dates: assignments use due_at, pages their to-do date', async () => {
 
 // Optional: run against a real export in Sample/ (not committed).
 const sampleDir = new URL('../Sample/', import.meta.url);
+const WITH_RUBRIC = SETTINGS.replace('</assignment>', '  <rubric_identifierref>grub</rubric_identifierref>\n</assignment>');
+
+test('rubrics: parsed as plain text and linked both ways', async () => {
+  const map = parseRubrics(RUBRICS_XML);
+  const r = map.get('grub');
+  assert.equal(r.title, 'Essay & style');
+  assert.equal(r.points, 20);
+  assert.equal(r.criteria.length, 1);
+  assert.equal(r.criteria[0].longDescription, 'Line one\n<script>alert(1)</script>', 'markup stays text');
+  assert.deepEqual(r.criteria[0].ratings.map((x) => [x.description, x.points, x.longDescription]), [['Full', 20, 'Clear thesis'], ['None', 0, '']]);
+  assert.deepEqual(map.get('gunused').criteria, []);
+
+  const pkg = await CanvasPackage.load(await makeSample({ settings: WITH_RUBRIC, rubrics: RUBRICS_XML }), 's.imscc');
+  const course = await buildCourse(pkg);
+  const asg = course.items.find((i) => i.kind === 'assignment');
+  assert.equal(asg.rubricEntry.rubric.id, 'grub');
+  assert.deepEqual(course.rubrics.map((x) => [x.title, x.usedBy.length]).sort(), [['Essay & style', 1], ['Spare', 0]]);
+  assert.ok(!course.items.some((i) => i.kind === 'rubric'), 'rubrics are not course items');
+});
+
+test('rubrics: a missing rubric or broken rubrics.xml still opens the course', async () => {
+  let course = await buildCourse(await CanvasPackage.load(await makeSample({ settings: WITH_RUBRIC }), 's.imscc'));
+  const asg = course.items.find((i) => i.kind === 'assignment');
+  assert.equal(asg.rubricRef, 'grub');
+  assert.equal(asg.rubricEntry, null);
+  assert.deepEqual(course.rubrics, []);
+
+  course = await buildCourse(await CanvasPackage.load(await makeSample({ settings: WITH_RUBRIC, rubrics: '<rubrics><rubric' }), 's.imscc'));
+  assert.equal(course.items.find((i) => i.kind === 'assignment').rubricEntry, null);
+  assert.deepEqual(course.rubrics, []);
+});
+
+test('rubrics: edits to the assignment leave rubrics.xml byte-identical', async () => {
+  const bytes = await makeSample({ settings: WITH_RUBRIC, rubrics: RUBRICS_XML });
+  const pkg = await CanvasPackage.load(bytes, 's.imscc');
+  const asg = (await buildCourse(pkg)).items.find((i) => i.kind === 'assignment');
+  await asg.fields.find((f) => f.id === 'points').set(pkg, '25');
+  await asg.fields.find((f) => f.id === 'title').set(pkg, 'Essay 2');
+  assert.match(await pkg.readText('gasg/assignment_settings.xml'), /<rubric_identifierref>grub<\/rubric_identifierref>/);
+  await assertOnlyChanged(bytes, await pkg.generate({ type: 'uint8array' }), ['gasg/assignment_settings.xml', 'gasg/essay.html']);
+});
+
+test('compare: rubrics.xml and other read-only data are decided as a whole file', async () => {
+  for (const p of [RUBRICS, 'course_settings/assignment_groups.xml', 'gquiz/assessment_qti.xml', 'non_cc_assessments/gquiz.xml.qti']) assert.ok(isWholeFile(p), p);
+  for (const p of ['imsmanifest.xml', 'course_settings/module_meta.xml', 'course_settings/syllabus.html', 'gquiz/assessment_meta.xml', 'wiki_content/a.html']) assert.ok(!isWholeFile(p), p);
+
+  const bytes = await makeSample({ settings: WITH_RUBRIC, rubrics: RUBRICS_XML });
+  const A = await CanvasPackage.load(bytes, 'a.imscc');
+  const Bedit = await CanvasPackage.load(bytes, 'b.imscc');
+  // Two separate changes in rubrics.xml: one criterion's points, and a rubric title far below.
+  await Bedit.setText(RUBRICS, RUBRICS_XML.replace('<points>20.0</points>\n        <description>Argument', '<points>15.0</points>\n        <description>Argument').replace('<title>Spare</title>', '<title>Spare 2</title>'));
+  const B = await CanvasPackage.load(await Bedit.generate({ type: 'uint8array' }), 'b.imscc');
+
+  const list = await comparePackages(A, B);
+  const e = list.find((x) => x.path === RUBRICS);
+  assert.ok(e.whole);
+  assert.equal(e.ld.changeCount, 2, 'both changes are still shown');
+  const st = new MergeState(A, B, list);
+  assert.equal(st.units(e), 1, 'but decided as one unit');
+
+  // A per-block decision cannot take part of the file.
+  st.set(RUBRICS, 1, true);
+  assert.deepEqual(st.summary(e), { accepted: 1, rejected: 0, pending: 0, total: 1 });
+  assert.equal(await (await st.build('m.imscc')).readText(RUBRICS), await B.readText(RUBRICS));
+
+  st.setFile(RUBRICS, false);
+  const merged = await st.build('m.imscc');
+  assert.equal(merged.isModified(RUBRICS), false, 'rejected: A is kept byte for byte');
+
+  st.setFile(RUBRICS, undefined);
+  assert.equal(st.summary(e).pending, 1);
+  assert.equal((await st.build('m.imscc')).isModified(RUBRICS), false, 'undecided: left out');
+});
+
+test('compare: related changes in a whole file point at the whole file', async () => {
+  const bytes = await makeSample({ rubrics: RUBRICS_XML });
+  const A = await CanvasPackage.load(bytes, 'a.imscc');
+  const Bedit = await CanvasPackage.load(bytes, 'b.imscc');
+  Bedit.setBytes('web_resources/extra.png', new Uint8Array([9, 9]));
+  await Bedit.setText(RUBRICS, RUBRICS_XML.replace('Clear thesis', 'Clear thesis, see extra.png').replace('<title>Spare</title>', '<title>extra.png spare</title>'));
+  const B = await CanvasPackage.load(await Bedit.generate({ type: 'uint8array' }), 'b.imscc');
+  const st = new MergeState(A, B, await comparePackages(A, B));
+  assert.deepEqual(relatedBlocks(st, 'web_resources/extra.png').filter((r) => r.path === RUBRICS), [{ path: RUBRICS, id: 0 }]);
+});
+
 const sampleFile = existsSync(sampleDir) && readdirSync(sampleDir).find((f) => /\.(imscc|zip)$/i.test(f));
 
 test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/' }, async () => {
@@ -286,6 +396,9 @@ test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/
   const count = (k) => course.items.filter((i) => i.kind === k).length;
   console.log('items:', ['syllabus', 'page', 'assignment', 'discussion', 'announcement', 'quiz', 'link', 'lti', 'file'].map((k) => `${k}=${count(k)}`).join(' '));
   assert.ok(count('page') > 0);
+  const linked = course.items.filter((i) => i.rubricRef);
+  console.log('rubrics:', course.rubrics.length, 'linked items:', linked.length, 'missing:', linked.filter((i) => !i.rubricEntry).length);
+  if (pkg.has(RUBRICS)) assert.ok(course.rubrics.length > 0);
 
   const base = await validateAgainstOriginal(pkg);
   console.log('pre-existing issues in the original export:', base.preexisting.length);

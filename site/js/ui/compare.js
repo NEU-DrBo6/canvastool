@@ -2,8 +2,8 @@
 
 import { h, clear, withBusy, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { CanvasPackage } from '../package.js';
-import { buildCourse, describePath } from '../course.js';
-import { comparePackages, MergeState, relatedBlocks, structureChanges } from '../compare.js';
+import { buildCourse, describePath, parseRubrics, RUBRICS } from '../course.js';
+import { comparePackages, MergeState, relatedBlocks, structureChanges, isBlockwise } from '../compare.js';
 import { validateAgainstOriginal } from '../validate.js';
 import { lineDiff } from '../diff.js';
 import { formatBytes } from '../util.js';
@@ -55,6 +55,7 @@ export class CompareView {
       h('div', { class: 'start-text' },
         h('h1', {}, 'Compare two versions of a course'),
         h('p', {}, 'Open two exports of the same course. You will see every difference, file by file and paragraph by paragraph, and decide which changes from version B to take. The result is version A with the changes you accepted.'),
+        h('p', {}, 'Comparing only carries over changes that were already made in Canvas. It cannot add, remove or move content itself, so make structural changes in Canvas and export again.'),
         h('p', { class: 'muted small' }, 'Undecided changes are left out, so nothing reaches the result unless you accept it.')),
       h('div', { class: 'slots' },
         slot('A', 'Base version', 'The version to start from, e.g. the course as it is now.'),
@@ -165,7 +166,7 @@ export class CompareView {
         type: 'button', class: 'ol-item cmp-item' + (this.current === e ? ' active' : '') + (s.pending === 0 ? ' decided' : ''),
         dataset: { path: e.path }, onclick: () => this.openEntry(e), title: e.path,
       }, h('span', { class: `st st-${e.status}`, title: STATUS[e.status][1] }, STATUS[e.status][0]),
-      h('span', { class: 'ol-label' }, e.label, h('span', { class: 'ol-path' }, e.notes ? `${e.path} · ${e.notes.size} structure change${e.notes.size === 1 ? '' : 's'}` : e.path)),
+      h('span', { class: 'ol-label' }, e.label, h('span', { class: 'ol-path' }, e.notes ? `${e.path} · ${e.notes.size} structure change${e.notes.size === 1 ? '' : 's'}` : e.whole ? `${e.path} · whole file` : e.path)),
       h('span', { class: 'ol-prog' }, prog)));
     }
   }
@@ -252,12 +253,20 @@ export class CompareView {
       h('div', { class: 'item-paths muted small' }, e.path),
       h('div', { class: 'item-actions' },
         h('button', { type: 'button', class: 'btn btn-sm btn-accept', 'aria-pressed': String(s.accepted === s.total), onclick: () => decide(true) },
-          e.status === 'modified' && e.text && s.total > 1 ? `Accept all ${s.total} changes` : e.status === 'added' ? 'Accept: add file' : e.status === 'removed' ? 'Accept: remove file' : 'Accept change'),
+          isBlockwise(e) && s.total > 1 ? `Accept all ${s.total} changes` : e.whole ? 'Accept whole file' : e.status === 'added' ? 'Accept: add file' : e.status === 'removed' ? 'Accept: remove file' : 'Accept change'),
         h('button', { type: 'button', class: 'btn btn-sm btn-reject', 'aria-pressed': String(s.rejected === s.total), onclick: () => decide(false) },
-          e.status === 'modified' && e.text && s.total > 1 ? 'Reject all' : 'Reject'),
+          isBlockwise(e) && s.total > 1 ? 'Reject all' : e.whole ? 'Reject whole file' : 'Reject'),
         h('button', { type: 'button', class: 'btn btn-sm btn-ghost', onclick: () => this.next() }, 'Next →'))));
 
-    if (e.path === 'imsmanifest.xml' || e.path.startsWith('course_settings/')) {
+    if (e.whole) {
+      frag.append(h('p', { class: 'note' }, `This file is accepted or rejected as a whole: ${e.ld.changeCount} change${e.ld.changeCount === 1 ? '' : 's'}, shown below for reading. `
+        + 'CanvasTool does not edit rubrics, quiz questions or course settings, and taking only some lines of this file could leave mismatched IDs or points.'));
+      if (e.path === RUBRICS) {
+        const slot = h('div', {});
+        frag.append(slot);
+        this.rubricSummary().then((el) => slot.replaceWith(el), () => slot.remove());
+      }
+    } else if (e.path === 'imsmanifest.xml' || e.path.startsWith('course_settings/')) {
       frag.append(h('p', { class: 'note' }, 'This file describes the course structure. When you accept a new page, assignment or file, also accept the matching change here, otherwise Canvas will not know about it. The check before download warns about mismatches.'));
     }
     if (e.status !== 'modified') {
@@ -282,7 +291,9 @@ export class CompareView {
     clear(this.pane).append(frag);
     if (keepScroll) this.pane.scrollTop = scroll; else this.pane.scrollTop = 0;
 
-    if (e.status === 'modified' && e.text) {
+    if (e.whole) {
+      body.append(renderDiff(e.ld));
+    } else if (e.status === 'modified' && e.text) {
       // Rendered view: page/assignment HTML, discussion topics and quiz descriptions.
       const isHtml = /\.html?$/i.test(e.path) || /^g[0-9a-f]{32}\.xml$|assessment_meta\.xml$/.test(e.path);
       if (isHtml) {
@@ -387,6 +398,21 @@ export class CompareView {
     return true;
   }
 
+  // Which rubrics differ between A and B, in plain words.
+  async rubricSummary() {
+    const read = async (pkg) => (pkg.has(RUBRICS) ? parseRubrics(await pkg.readText(RUBRICS)) : new Map());
+    const [a, b] = await Promise.all([read(this.A), read(this.B)]);
+    const lines = [];
+    for (const [id, rb] of b) {
+      const ra = a.get(id);
+      if (!ra) lines.push(`Added: “${rb.title}”`);
+      else if (JSON.stringify(ra) !== JSON.stringify(rb)) lines.push(ra.title === rb.title ? `Changed: “${rb.title}”` : `Changed: “${ra.title}” → “${rb.title}”`);
+    }
+    for (const [id, ra] of a) if (!b.has(id)) lines.push(`Removed: “${ra.title}”`);
+    if (!lines.length) return h('p', { class: 'muted small' }, 'The rubrics read the same in both versions; only formatting or metadata differs.');
+    return h('div', { class: 'rubric-changes' }, h('strong', {}, 'Rubrics in version B'), h('ul', {}, lines.map((l) => h('li', {}, l))));
+  }
+
   // --- change blocks (source view) ---
 
   firstPending(e) {
@@ -404,7 +430,7 @@ export class CompareView {
 
   sourceBlocks() {
     const e = this.current;
-    return !this.sbs && e && e.status === 'modified' && e.text && e.ld && this.pane.querySelector('.dchange') ? e : null;
+    return !this.sbs && e && isBlockwise(e) && this.pane.querySelector('.dchange') ? e : null;
   }
 
   // After an accept or reject: go to the next undecided change in this file,

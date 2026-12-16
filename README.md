@@ -2,8 +2,10 @@
 
 A static web app for working with Canvas course exports (`.imscc`):
 
-- **Review & Edit**: browse a course export by module or by type, and make small edits to pages, assignments (title, description, points, dates), discussions and announcements, the syllabus, quiz descriptions and web links. Then download a package to import back into Canvas.
-- **Compare & Merge**: open two versions of the same course, see every difference down to the word, accept or reject each change, and download the merged result (or open it in the editor). Pages open side by side with the differences highlighted, module and item changes (renames, additions, moves) are listed in plain words under *Course structure*, and after each decision the next undecided change opens.
+CanvasTool is mainly a viewer. It allows small text edits but no structural changes: items and modules cannot be added, deleted or moved, and quiz questions, rubrics, files and course settings are read-only.
+
+- **Review & Edit**: browse a course export by module or by type (including its rubrics, read-only), and make small edits to pages, assignments (title, description, points, dates), discussions and announcements, the syllabus, quiz descriptions and web links. Then download a package to import back into Canvas.
+- **Compare & Merge**: open two versions of the same course, see every difference down to the word, accept or reject each change (rubrics, quiz questions and course settings are taken or left as whole files), and download the merged result (or open it in the editor). Pages open side by side with the differences highlighted, module and item changes (renames, additions, moves) are listed in plain words under *Course structure*, and after each decision the next undecided change opens.
 
 Both views have keyboard shortcuts. A hint sits under the navigation, and <kbd>?</kbd> lists them all.
 

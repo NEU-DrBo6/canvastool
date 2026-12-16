@@ -4,6 +4,21 @@
 import { isTextPath, bytesEqual } from './util.js';
 import { lineDiff, mergeLineDiff } from './diff.js';
 
+// Files that are accepted or rejected as a whole, never per change block:
+// structured data that CanvasTool shows read-only (rubrics, quiz questions,
+// course settings). Taking only some lines of these could leave
+// mismatched IDs, points or settings behind. imsmanifest.xml and
+// module_meta.xml stay per block: "Course structure" ties their blocks together.
+export function isWholeFile(path) {
+  if (path === 'course_settings/module_meta.xml') return false;
+  return /^course_settings\/[^/]+\.xml$/.test(path) || /(^|\/)assessment_qti\.xml$/.test(path) || /\.qti$/i.test(path);
+}
+
+// Modified text files that are decided per change block.
+export function isBlockwise(e) {
+  return e.status === 'modified' && e.text && !e.whole;
+}
+
 export async function comparePackages(A, B) {
   const aPaths = A.paths;
   const bPaths = B.paths;
@@ -19,7 +34,7 @@ export async function comparePackages(A, B) {
       const [ta, tb] = await Promise.all([A.readText(p), B.readText(p)]);
       if (ta === tb) continue;
       const ld = lineDiff(ta, tb);
-      entries.push({ path: p, status: 'modified', text: true, ld });
+      entries.push({ path: p, status: 'modified', text: true, ld, whole: isWholeFile(p) });
     } else {
       const [ba, bb] = await Promise.all([A.readBytes(p), B.readBytes(p)]);
       if (bytesEqual(ba, bb)) continue;
@@ -31,7 +46,7 @@ export async function comparePackages(A, B) {
 }
 
 // Holds accept/reject decisions. For text modifications, per change block;
-// for everything else, per file. undefined = not decided (treated as reject).
+// for whole files (isWholeFile) and everything else, per file. undefined = not decided (treated as reject).
 export class MergeState {
   constructor(A, B, entries) {
     this.A = A;
@@ -42,19 +57,19 @@ export class MergeState {
   }
 
   units(entry) {
-    return entry.status === 'modified' && entry.text ? entry.ld.changeCount : 1;
+    return isBlockwise(entry) ? entry.ld.changeCount : 1;
   }
 
   get(path, id = 0) {
     const e = this.byPath.get(path);
     const d = this.decisions.get(path);
-    if (e.status === 'modified' && e.text) return d instanceof Map ? d.get(id) : undefined;
+    if (isBlockwise(e)) return d instanceof Map ? d.get(id) : undefined;
     return d;
   }
 
   set(path, id, value) {
     const e = this.byPath.get(path);
-    if (e.status === 'modified' && e.text) {
+    if (isBlockwise(e)) {
       if (!(this.decisions.get(path) instanceof Map)) this.decisions.set(path, new Map());
       const m = this.decisions.get(path);
       if (value === undefined) m.delete(id); else m.set(id, value);
@@ -91,7 +106,7 @@ export class MergeState {
   async build(name) {
     const out = this.A.clone(name);
     for (const e of this.entries) {
-      if (e.status === 'modified' && e.text) {
+      if (isBlockwise(e)) {
         const acc = new Set();
         for (let i = 0; i < e.ld.changeCount; i++) if (this.get(e.path, i) === true) acc.add(i);
         if (acc.size) await out.setText(e.path, mergeLineDiff(e.ld, acc));
@@ -107,7 +122,8 @@ export class MergeState {
 
 // Change blocks in other text files (typically imsmanifest.xml and
 // course_settings/*.xml) that mention a given path. Used to suggest
-// accepting a new file together with its manifest entry.
+// accepting a new file together with its manifest entry. A whole file
+// counts as one block (id 0), so accepting it takes the whole file.
 export function relatedBlocks(state, path) {
   const needles = new Set([path, path.replace(/&/g, '&amp;')]);
   const file = path.split('/').pop();
@@ -119,7 +135,10 @@ export function relatedBlocks(state, path) {
     for (const s of e.ld.segments) {
       if (s.type !== 'change') continue;
       const text = s.del.join('') + s.ins.join('');
-      if ([...needles].some((n) => text.includes(n)) || (file.length > 6 && text.includes(file))) out.push({ path: e.path, id: s.id });
+      if ([...needles].some((n) => text.includes(n)) || (file.length > 6 && text.includes(file))) {
+        out.push({ path: e.path, id: e.whole ? 0 : s.id });
+        if (e.whole) break;
+      }
     }
   }
   return out;
@@ -132,7 +151,7 @@ export function relatedBlocks(state, path) {
 // cannot be identified gets blocks: [] (shown for information only).
 export function structureChanges(courseA, courseB, entries) {
   const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const files = entries.filter((e) => e.status === 'modified' && e.text && (e.path === 'imsmanifest.xml' || e.path.startsWith('course_settings/')));
+  const files = entries.filter((e) => isBlockwise(e) && (e.path === 'imsmanifest.xml' || e.path.startsWith('course_settings/')));
   const segs = [];
   for (const e of files) for (const s of e.ld.segments) if (s.type === 'change') segs.push({ path: e.path, id: s.id, del: s.del.join(''), ins: s.ins.join('') });
   const find = (pred) => segs.filter(pred).map(({ path, id }) => ({ path, id }));
