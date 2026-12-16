@@ -100,7 +100,25 @@ export class EditorView {
     } else doClose();
   }
 
-  itemModified(it) { return it.paths.some((p) => this.pkg.isModified(p)); }
+  itemModified(it) { return it.isModified ? it.isModified() : it.paths.some((p) => this.pkg.isModified(p)); }
+
+  // Course items plus the module rename entries, by key.
+  findByKey(key) {
+    return this.course.items.find((i) => i.key === key) || this.course.modules.map((m) => m.edit).find((e) => e && e.key === key);
+  }
+
+  moduleSummary(mod) {
+    const ed = mod.edit;
+    const label = (ed ? ed.title : mod.title) || 'Module';
+    if (!ed) return h('summary', {}, label);
+    return h('summary', { class: 'ol-mod-head' + (this.current === ed ? ' active' : ''), dataset: { key: ed.key } },
+      h('span', { class: 'ol-label' }, label),
+      h('span', { class: 'mod-dot', title: 'Edited', hidden: !this.itemModified(ed) }),
+      h('button', {
+        type: 'button', class: 'ol-mod-edit', title: 'Rename module', 'aria-label': `Rename module ${label}`,
+        onclick: (e) => { e.preventDefault(); e.stopPropagation(); this.openItem(ed); },
+      }, '✎'));
+  }
 
   outlineEntry(it, label, depth = 0) {
     return h('button', {
@@ -128,8 +146,9 @@ export class EditorView {
           }
         };
         walk(mod.children, 0);
-        if (!rows.length && q && !match(mod.title)) continue;
-        const det = h('details', { class: 'ol-module', open: true }, h('summary', {}, mod.title || 'Module'), rows);
+        const modTitle = mod.edit ? mod.edit.title : mod.title;
+        if (!rows.length && q && !match(modTitle)) continue;
+        const det = h('details', { class: 'ol-module', open: true }, this.moduleSummary(mod), rows);
         this.outline.append(det);
       }
       if (!this.course.modules.length) empty('This export has no modules. Use “All content”.');
@@ -170,9 +189,10 @@ export class EditorView {
     const n = this.pkg.changedPaths().length;
     this.changeChip.textContent = n ? `${n} changed file${n === 1 ? '' : 's'}` : 'No changes';
     this.changeChip.classList.toggle('chip-active', n > 0);
-    for (const el of this.root.querySelectorAll('.sidebar .ol-item')) {
-      const it = this.course.items.find((i) => i.key === el.dataset.key);
-      if (it) el.querySelector('.mod-dot').hidden = !this.itemModified(it);
+    for (const el of this.root.querySelectorAll('.sidebar [data-key]')) {
+      const it = this.findByKey(el.dataset.key);
+      const dot = it && el.querySelector('.mod-dot');
+      if (dot) dot.hidden = !this.itemModified(it);
     }
     if (this.itemHeader) this.itemHeader();
   }
@@ -185,7 +205,7 @@ export class EditorView {
   async openItem(it) {
     await this.flush();
     this.current = it;
-    for (const el of this.root.querySelectorAll('.sidebar .ol-item')) el.classList.toggle('active', el.dataset.key === it.key);
+    for (const el of this.root.querySelectorAll('.sidebar [data-key]')) el.classList.toggle('active', el.dataset.key === it.key);
     clear(this.pane);
     this.pane.scrollTop = 0;
 
@@ -222,7 +242,7 @@ export class EditorView {
           if (f.type === 'number' && v.trim() !== '' && !/^-?\d+(\.\d+)?$/.test(v.trim())) { err.textContent = 'Enter a number, like 10 or 12.5'; err.hidden = false; return; }
           if (f.id === 'title' && !v.trim()) { err.textContent = 'Title cannot be empty'; err.hidden = false; return; }
           err.hidden = true;
-          await f.set(this.pkg, f.type === 'number' ? v.trim() : v);
+          try { await f.set(this.pkg, f.type === 'number' ? v.trim() : v); } catch (e) { err.textContent = 'Could not save: ' + (e.message || e); err.hidden = false; return; }
           if (f.id === 'title') { it.title = v; titleEl.textContent = v; this.renderOutline(); }
         }, 400);
         input.addEventListener('input', () => { this.pending = save; save(); });
@@ -338,7 +358,7 @@ export class EditorView {
     this.course = await buildCourse(this.pkg);
     this.renderOutline();
     this.refreshMarkers();
-    const it = key && this.course.items.find((i) => i.key === key);
+    const it = key && this.findByKey(key);
     if (it) this.openItem(it); else this.showChanges();
   }
 
@@ -346,7 +366,8 @@ export class EditorView {
     if (!(await confirmDialog('Revert item?', `Undo all changes to “${it.title}”?`, 'Revert'))) return;
     this.pending && this.pending.cancel();
     this.pending = null;
-    for (const p of it.paths) this.pkg.revert(p);
+    if (it.revert) await it.revert(this.pkg);
+    else for (const p of it.paths) this.pkg.revert(p);
     this.reopen();
   }
 
@@ -354,7 +375,7 @@ export class EditorView {
     await this.flush();
     this.current = null;
     this.itemHeader = null;
-    for (const el of this.root.querySelectorAll('.sidebar .ol-item')) el.classList.remove('active');
+    for (const el of this.root.querySelectorAll('.sidebar [data-key]')) el.classList.remove('active');
     clear(this.pane);
     const changed = this.pkg.changedPaths();
     this.pane.append(h('header', { class: 'item-head' }, h('h2', { class: 'item-title' }, 'All changes'),

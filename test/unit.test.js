@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   getHtmlBody, setHtmlBody, getHtmlTitle, setHtmlTitle,
   getXmlChildText, setXmlChildText, getXmlChildAttr, setXmlChildAttr,
+  getElementChildText, setElementChildText,
 } from '../site/js/splice.js';
 import { lineDiff, mergeLineDiff, diffArrays } from '../site/js/diff.js';
 import { splitTopLevel, stitch } from '../site/js/html-chunks.js';
@@ -52,6 +53,22 @@ test('xml child text: reads and writes only direct children of the root', () => 
   assert.match(locked, /<lock_at>2026-01-01T00:00:00<\/lock_at>/);
   assert.equal(setXmlChildText(XML, 'lock_at', ''), XML);
   assert.throws(() => setXmlChildText(XML, 'rubric', 'x'));
+});
+
+test('element child text by identifier touches only that element\'s own child', () => {
+  const xml = `<modules>
+  <module identifier="a"><title>A &amp; B</title><items><item identifier="i"><title>Item</title></item></items></module>
+  <module identifier="b"><items><item identifier="j"><title>Inner</title></item></items><title>Second</title></module>
+  <module identifier="c"><items/></module>
+</modules>`;
+  assert.equal(getElementChildText(xml, 'module', 'a', 'title'), 'A & B');
+  assert.equal(getElementChildText(xml, 'module', 'b', 'title'), 'Second');
+  assert.equal(getElementChildText(xml, 'module', 'c', 'title'), null);
+  assert.equal(getElementChildText(xml, 'module', 'zzz', 'title'), null);
+  const out = setElementChildText(xml, 'module', 'b', 'title', 'New <2>');
+  assert.equal(out, xml.replace('<title>Second</title>', '<title>New &lt;2&gt;</title>'));
+  assert.throws(() => setElementChildText(xml, 'module', 'c', 'title', 'x'));
+  assert.throws(() => setElementChildText(xml, 'module', 'zzz', 'title', 'x'));
 });
 
 test('xml attribute splice', () => {

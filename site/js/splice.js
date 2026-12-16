@@ -110,8 +110,8 @@ export function hasXmlChild(xml, name) {
   return !!findRootChild(xml, name);
 }
 
-export function getXmlChildText(xml, name) {
-  const f = findRootChild(xml, name);
+// Text content of a located element (see findRootChild / findChildAfter).
+function readElementText(xml, f, name) {
   if (!f) return null;
   if (f.selfClosing) return '';
   const inner = xml.slice(f.openEnd, f.closeStart);
@@ -121,9 +121,7 @@ export function getXmlChildText(xml, name) {
   return decodeEntities(inner);
 }
 
-export function setXmlChildText(xml, name, value) {
-  const f = findRootChild(xml, name);
-  if (!f) throw new Error(`Cannot find <${name}> in XML file`);
+function writeElementText(xml, f, name, value) {
   const attrs = f.attrs || '';
   if (value === '' || value === null || value === undefined) {
     if (f.selfClosing) return xml;
@@ -141,6 +139,82 @@ export function setXmlChildText(xml, name, value) {
     throw new Error(`<${name}> contains child elements and cannot be edited as text`);
   }
   return xml.slice(0, f.openEnd) + text + xml.slice(f.closeStart);
+}
+
+export function getXmlChildText(xml, name) {
+  return readElementText(xml, findRootChild(xml, name), name);
+}
+
+export function setXmlChildText(xml, name, value) {
+  const f = findRootChild(xml, name);
+  if (!f) throw new Error(`Cannot find <${name}> in XML file`);
+  return writeElementText(xml, f, name, value);
+}
+
+function attrValue(attrs, name) {
+  const m = new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)')`).exec(attrs || '');
+  return m ? decodeEntities(m[2] !== undefined ? m[2] : m[3]) : null;
+}
+
+// Finds the first open tag <name identifier="id" ...> anywhere in the document.
+function findElementById(xml, name, id) {
+  TAG_RE.lastIndex = 0;
+  let m;
+  while ((m = TAG_RE.exec(xml))) {
+    if (m[2] === undefined || m[1] || m[4]) continue; // not an open tag with content
+    if (localName(m[2]) === name && attrValue(m[3], 'identifier') === id) {
+      return { openStart: m.index, openEnd: m.index + m[0].length };
+    }
+  }
+  return null;
+}
+
+// Finds a direct child element by local name in the content that starts at
+// `from` (just after a parent's open tag). Stops at the parent's closing tag.
+function findChildAfter(xml, from, name) {
+  TAG_RE.lastIndex = from;
+  let depth = 0;
+  let m;
+  let found = null;
+  while ((m = TAG_RE.exec(xml))) {
+    if (m[2] === undefined) continue;
+    const [whole, slash, qname, attrs, selfSlash] = m;
+    if (slash) {
+      depth--;
+      if (depth < 0) return null;
+      if (found && depth === 0) {
+        found.closeStart = m.index;
+        found.closeEnd = m.index + whole.length;
+        return found;
+      }
+    } else if (selfSlash) {
+      if (!found && depth === 0 && localName(qname) === name) {
+        return { openStart: m.index, openEnd: m.index + whole.length, selfClosing: true, qname, attrs };
+      }
+    } else {
+      if (!found && depth === 0 && localName(qname) === name) {
+        found = { openStart: m.index, openEnd: m.index + whole.length, selfClosing: false, qname, attrs };
+      }
+      depth++;
+    }
+  }
+  return null;
+}
+
+// Text of the direct <child> of the element <name identifier="id">, such as
+// a module's <title> (and not the titles of the items inside the module).
+// Returns null when the element or the child is not there.
+export function getElementChildText(xml, name, id, child) {
+  const el = findElementById(xml, name, id);
+  return el ? readElementText(xml, findChildAfter(xml, el.openEnd, child), child) : null;
+}
+
+export function setElementChildText(xml, name, id, child, value) {
+  const el = findElementById(xml, name, id);
+  if (!el) throw new Error(`Cannot find <${name} identifier="${id}"> in XML file`);
+  const f = findChildAfter(xml, el.openEnd, child);
+  if (!f) throw new Error(`<${name} identifier="${id}"> has no <${child}>`);
+  return writeElementText(xml, f, child, value);
 }
 
 export function getXmlChildAttr(xml, name, attr) {

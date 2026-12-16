@@ -6,6 +6,7 @@ import { parseXml, childrenByName, firstChildByName, descendantsByName, decodeEn
 import {
   getHtmlBody, setHtmlBody, getHtmlTitle, setHtmlTitle, hasHtmlBody, getHtmlMeta,
   getXmlChildText, setXmlChildText, hasXmlChild, getXmlChildAttr, setXmlChildAttr,
+  getElementChildText, setElementChildText,
 } from './splice.js';
 
 export const KIND_LABELS = {
@@ -18,6 +19,7 @@ export const KIND_LABELS = {
   link: 'Web link',
   lti: 'External tool',
   file: 'File',
+  module: 'Module',
   other: 'Other',
 };
 
@@ -115,6 +117,52 @@ function xmlHtmlBody(path, tag) {
     get: async (pkg) => getXmlChildText(await pkg.readText(path), tag) ?? '',
     set: async (pkg, v) => pkg.setText(path, setXmlChildText(await pkg.readText(path), tag, v)),
   };
+}
+
+/* ---- modules ---- */
+
+const MANIFEST = 'imsmanifest.xml';
+const MODULE_META = 'course_settings/module_meta.xml';
+
+// A module's name is stored twice: on its <item> in imsmanifest.xml and on its
+// <module> in course_settings/module_meta.xml (which Canvas reads on import).
+// Both carry the same identifier. Renaming changes only those two <title>
+// texts. If either cannot be found, the module is shown read-only.
+async function moduleEditor(pkg, mod) {
+  const hasMeta = pkg.has(MODULE_META);
+  const paths = hasMeta ? [MANIFEST, MODULE_META] : [MANIFEST];
+  const title = (xml, el) => { try { return getElementChildText(xml, el, mod.id, 'title'); } catch { return null; } };
+  let problem = null;
+  if (title(await pkg.readText(MANIFEST), 'item') === null) {
+    problem = 'Its name in imsmanifest.xml is not stored as plain text.';
+  } else if (hasMeta && title(await pkg.readText(MODULE_META), 'module') === null) {
+    problem = 'It is not listed in course_settings/module_meta.xml under the same identifier, so Canvas could keep the old name.';
+  }
+  const origManifest = await pkg.readOriginalText(MANIFEST);
+  const originalTitle = (origManifest && title(origManifest, 'item')) ?? mod.title;
+
+  const nameField = {
+    id: 'title', label: 'Module name', type: 'text', paths,
+    get: async (p) => getElementChildText(await p.readText(MANIFEST), 'item', mod.id, 'title') ?? '',
+    set: async (p, v) => {
+      // Work out both files before writing either, so a failure changes nothing.
+      const man = setElementChildText(await p.readText(MANIFEST), 'item', mod.id, 'title', v);
+      const meta = hasMeta ? setElementChildText(await p.readText(MODULE_META), 'module', mod.id, 'title', v) : null;
+      await p.setText(MANIFEST, man);
+      if (meta !== null) await p.setText(MODULE_META, meta);
+    },
+  };
+  const it = {
+    kind: 'module', key: 'module:' + mod.id, title: mod.title || 'Module', paths,
+    fields: problem ? [] : [nameField], body: null,
+    // Both files are shared by every module, so "edited" means this module's name changed.
+    isModified: () => it.title !== originalTitle,
+    revert: problem ? null : (p) => nameField.set(p, originalTitle),
+    note: problem
+      ? `This module can’t be renamed here. ${problem}`
+      : `Renaming changes the module’s name in ${hasMeta ? 'imsmanifest.xml and course_settings/module_meta.xml' : 'imsmanifest.xml'}. The items inside the module are not changed.`,
+  };
+  return it;
 }
 
 /* ---- course model ---- */
@@ -254,6 +302,9 @@ export async function buildCourse(pkg) {
   // Resolve module items to course items.
   const resolve = (nodes) => nodes.map((n) => ({ ...n, item: n.ref ? byResource.get(n.ref) || null : null, children: resolve(n.children) }));
   const modules = resolve(manifest.modules);
+  for (const mod of modules) {
+    if (mod.id) mod.edit = await safe(() => moduleEditor(pkg, mod), null);
+  }
 
   // Lookup helpers for in-content links.
   const pagesBySlug = new Map();

@@ -105,6 +105,15 @@ body.resizing iframe { pointer-events: none; }
 .outline { overflow: auto; flex: 1; margin: 0 -12px; padding: 0 6px; }
 .ol-module { margin: 2px 0 8px; }
 .ol-module > summary { font-weight: 650; font-size: 13px; padding: 6px 8px; cursor: pointer; color: #3b4753; list-style-position: inside; }
+.ol-mod-head { display: flex; align-items: center; gap: 6px; border-radius: 6px; }
+.ol-mod-head { list-style: none; }
+.ol-mod-head::-webkit-details-marker { display: none; }
+.ol-mod-head::before { content: "▸"; flex: none; width: 10px; font-size: 11px; }
+details[open] > .ol-mod-head::before { content: "▾"; }
+.ol-mod-head.active { background: #fbe9e7; }
+.ol-mod-edit { flex: none; border: 0; background: none; font: inherit; font-size: 14px; line-height: 1; padding: 3px 6px; border-radius: 5px; color: var(--muted); cursor: pointer; opacity: 0; }
+.ol-mod-head:hover .ol-mod-edit, .ol-mod-head.active .ol-mod-edit, .ol-mod-edit:focus-visible { opacity: 1; }
+.ol-mod-edit:hover { background: #e3e8ed; color: var(--ink); }
 .ol-sub { font-size: 12px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); padding: 8px 8px 2px calc(10px + var(--depth, 0) * 14px); }
 .ol-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; background: none; font: inherit; font-size: 14px; padding: 5px 8px 5px calc(10px + var(--depth, 0) * 14px); border-radius: 6px; cursor: pointer; color: var(--ink); }
 .ol-item:hover { background: #f0f3f6; }
@@ -127,7 +136,7 @@ body.resizing iframe { pointer-events: none; }
 .badge-mod { background: var(--warn-bg); color: var(--warn); }
 .badge-state { background: #eef1f4; color: var(--muted); }
 .kind-page { --k: #2f6fdd; } .kind-assignment { --k: #a23ca8; } .kind-discussion { --k: #0f8a6a; } .kind-announcement { --k: #c26a00; }
-.kind-quiz { --k: #c43b2f; } .kind-syllabus { --k: #44546a; } .kind-link { --k: #2b8bbd; } .kind-file { --k: #7a7f85; } .kind-lti { --k: #6c5fc7; }
+.kind-quiz { --k: #c43b2f; } .kind-syllabus { --k: #44546a; } .kind-link { --k: #2b8bbd; } .kind-file { --k: #7a7f85; } .kind-lti { --k: #6c5fc7; } .kind-module { --k: #3b4753; }
 .badge[class*="kind-"] { background: color-mix(in srgb, var(--k) 14%, white); color: var(--k); }
 .kind-dot[class*="kind-"] { background: var(--k); }
 .note { background: #f0f5fb; border: 1px solid #d5e3f3; border-radius: var(--radius); padding: 10px 12px; font-size: 14px; color: #2c4a6b; }

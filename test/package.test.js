@@ -54,13 +54,31 @@ const SETTINGS = `<?xml version="1.0" encoding="UTF-8"?>
 </assignment>
 `;
 
-async function makeSample() {
+const MODULE_META = `<?xml version="1.0" encoding="UTF-8"?>
+<modules xmlns="http://canvas.instructure.com/xsd/cccv1p0">
+  <module identifier="gmod">
+    <title>Week 1</title>
+    <position>1</position>
+    <items>
+      <item identifier="gi1">
+        <content_type>WikiPage</content_type>
+        <title>Welcome</title>
+        <identifierref>gpage</identifierref>
+        <position>1</position>
+      </item>
+    </items>
+  </module>
+</modules>
+`;
+
+async function makeSample({ moduleMeta = MODULE_META } = {}) {
   const z = new JSZip();
   z.file('imsmanifest.xml', MANIFEST);
   z.file('wiki_content/welcome.html', PAGE);
   z.file('gasg/essay.html', ESSAY);
   z.file('gasg/assignment_settings.xml', SETTINGS);
   z.file('web_resources/pic.png', new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]), { binary: true });
+  if (moduleMeta) z.file('course_settings/module_meta.xml', moduleMeta);
   return z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
@@ -126,6 +144,48 @@ test('setting text back to the original clears the change', async () => {
   assert.equal(pkg.changedPaths().length, 1);
   await f.set(pkg, 'Welcome');
   assert.equal(pkg.changedPaths().length, 0);
+});
+
+test('renaming a module changes only its titles in the manifest and module_meta', async () => {
+  const bytes = await makeSample();
+  const pkg = await CanvasPackage.load(bytes, 's.imscc');
+  const course = await buildCourse(pkg);
+  const ed = course.modules[0].edit;
+  assert.equal(ed.title, 'Week 1');
+  assert.deepEqual(ed.paths, ['imsmanifest.xml', 'course_settings/module_meta.xml']);
+  const f = ed.fields[0];
+  assert.equal(await f.get(pkg), 'Week 1');
+
+  await f.set(pkg, 'Week 1: Intro & <setup>');
+  assert.equal(await pkg.readText('imsmanifest.xml'),
+    MANIFEST.replace('<title>Week 1</title>', '<title>Week 1: Intro &amp; &lt;setup&gt;</title>'));
+  assert.equal(await pkg.readText('course_settings/module_meta.xml'),
+    MODULE_META.replace('<title>Week 1</title>', '<title>Week 1: Intro &amp; &lt;setup&gt;</title>'));
+  const v = await validateAgainstOriginal(pkg);
+  assert.deepEqual(v.newErrors, []);
+  const out = await pkg.generate({ type: 'uint8array' });
+  await assertOnlyChanged(bytes, out, ['imsmanifest.xml', 'course_settings/module_meta.xml']);
+
+  const re = await CanvasPackage.load(out, 'out.imscc');
+  assert.equal((await buildCourse(re)).modules[0].edit.title, 'Week 1: Intro & <setup>');
+  // Rebuilding the open package (as the editor does after a revert) still sees the edit.
+  const again = (await buildCourse(pkg)).modules[0].edit;
+  assert.ok(again.isModified());
+
+  await ed.revert(pkg);
+  assert.deepEqual(pkg.changedPaths(), []);
+});
+
+test('a module missing from module_meta is read-only; without module_meta only the manifest changes', async () => {
+  const bad = await CanvasPackage.load(await makeSample({ moduleMeta: MODULE_META.replace('identifier="gmod"', 'identifier="other"') }), 'b.imscc');
+  const edBad = (await buildCourse(bad)).modules[0].edit;
+  assert.deepEqual(edBad.fields, []);
+  assert.match(edBad.note, /can’t be renamed/);
+
+  const pkg = await CanvasPackage.load(await makeSample({ moduleMeta: null }), 'n.imscc');
+  const ed = (await buildCourse(pkg)).modules[0].edit;
+  await ed.fields[0].set(pkg, 'Start here');
+  assert.deepEqual(pkg.changedPaths(), ['imsmanifest.xml']);
 });
 
 test('validation blocks broken XML, bad points and missing files', async () => {
@@ -214,6 +274,11 @@ test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/
     await syl.body.set(pkg, (await syl.body.get(pkg)).replace(/<p>/, '<p>Edited. '));
     changed.add(syl.paths[0]);
   }
+  const mod = course.modules.find((m) => m.edit && m.edit.fields.length);
+  if (mod) {
+    await mod.edit.fields[0].set(pkg, mod.edit.title + ' (renamed)');
+    for (const p of mod.edit.paths) changed.add(p);
+  }
   const v = await validateAgainstOriginal(pkg);
   assert.deepEqual(v.newErrors, [], JSON.stringify(v.newErrors));
   assert.deepEqual(new Set(pkg.changedPaths()), changed);
@@ -226,6 +291,11 @@ test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/
   const course2 = await buildCourse(re);
   assert.equal(course2.items.length, course.items.length);
   assert.equal(course2.items.find((i) => i.key === page.key).title, page.title + ' (edited)');
+  if (mod) {
+    const mod2 = course2.modules.find((m) => m.id === mod.id);
+    assert.equal(mod2.edit.title, mod.edit.title + ' (renamed)');
+    assert.equal(await mod2.edit.fields[0].get(re), mod.edit.title + ' (renamed)');
+  }
   if (disc) assert.match(await course2.items.find((i) => i.key === disc.key).body.get(re), /Note &amp; update|Note & update/);
 
   // Compare original vs edited and accept everything: must equal the edited package.
