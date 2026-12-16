@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { CanvasPackage } from '../site/js/package.js';
-import { buildCourse, parseCanvasDate, parseRubrics, RUBRICS } from '../site/js/course.js';
+import { buildCourse, parseCanvasDate, parseRubrics, groupSettings, parseGrading, RUBRICS, ASSIGNMENT_GROUPS, COURSE_SETTINGS, GRADING_STANDARDS } from '../site/js/course.js';
 import { validateAgainstOriginal } from '../site/js/validate.js';
 import { comparePackages, MergeState, structureChanges, relatedBlocks, isWholeFile } from '../site/js/compare.js';
 
@@ -320,6 +320,76 @@ test('rubrics: parsed as plain text and linked both ways', async () => {
   assert.equal(asg.rubricEntry.rubric.id, 'grub');
   assert.deepEqual(course.rubrics.map((x) => [x.title, x.usedBy.length]).sort(), [['Essay & style', 1], ['Spare', 0]]);
   assert.ok(!course.items.some((i) => i.kind === 'rubric'), 'rubrics are not course items');
+});
+
+test('group assignments: group set name and grading read from the settings', async () => {
+  assert.equal(groupSettings(SETTINGS), null);
+  assert.equal(groupSettings('<assignment><has_group_category>false</has_group_category></assignment>'), null);
+  assert.deepEqual(groupSettings('<assignment><has_group_category>true</has_group_category></assignment>'), { set: null, individually: false });
+  assert.deepEqual(groupSettings('<x><group_category>Teams &amp; Pairs</group_category><grade_group_students_individually>true</grade_group_students_individually></x>'),
+    { set: 'Teams & Pairs', individually: true });
+
+  const grouped = SETTINGS.replace('</assignment>', `  <has_group_category>true</has_group_category>
+  <group_category>Project Teams</group_category>
+  <grade_group_students_individually>false</grade_group_students_individually>
+</assignment>`);
+  const pkg = await CanvasPackage.load(await makeSample({ settings: grouped }), 's.imscc');
+  const course = await buildCourse(pkg);
+  assert.deepEqual(course.items.find((i) => i.kind === 'assignment').group, { set: 'Project Teams', individually: false });
+  assert.equal(course.items.find((i) => i.kind === 'page').group, undefined);
+});
+
+const GROUPS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<assignmentGroups xmlns="http://canvas.instructure.com/xsd/cccv1p0">
+  <assignmentGroup identifier="gexams"><title>Exams</title><position>2</position><group_weight>60.0</group_weight></assignmentGroup>
+  <assignmentGroup identifier="ghw"><title>Homework &amp; essays</title><position>1</position><group_weight>40.0</group_weight>
+    <rules>
+      <rule><drop_type>drop_lowest</drop_type><drop_count>2</drop_count></rule>
+      <rule><drop_type>never_drop</drop_type><identifierref>gasg</identifierref></rule>
+    </rules>
+  </assignmentGroup>
+</assignmentGroups>
+`;
+const COURSE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<course identifier="gc" xmlns="http://canvas.instructure.com/xsd/cccv1p0">
+  <group_weighting_scheme>percent</group_weighting_scheme>
+  <grading_standard_enabled>true</grading_standard_enabled>
+  <grading_standard_identifier_ref>gstd</grading_standard_identifier_ref>
+</course>
+`;
+const STANDARDS_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<gradingStandards xmlns="http://canvas.instructure.com/xsd/cccv1p0">
+  <gradingStandard identifier="gstd" version="2"><title>Pass/fail-ish</title><data>[["Pass", 0.6], ["Fail", 0.0]]</data></gradingStandard>
+</gradingStandards>
+`;
+
+test('grading: groups, weights, drop rules and the letter-grade scheme', async () => {
+  const g = parseGrading(GROUPS_XML, COURSE_XML, STANDARDS_XML);
+  assert.equal(g.weighted, true);
+  assert.deepEqual(g.groups.map((x) => [x.title, x.weight, x.dropLowest, x.neverDrop]),
+    [['Homework & essays', 40, 2, ['gasg']], ['Exams', 60, 0, []]], 'sorted by position');
+  assert.deepEqual(g.scheme, { title: 'Pass/fail-ish', rows: [['Pass', 0.6], ['Fail', 0]] });
+
+  assert.equal(parseGrading(null, '<course><grading_standard_enabled>true</grading_standard_enabled></course>', null).scheme.title, 'Canvas default scheme');
+  const empty = parseGrading(null, null, null);
+  assert.deepEqual([empty.weighted, empty.groups, empty.scheme], [false, [], null]);
+  assert.deepEqual(parseGrading('<assignmentGroups><broken', '<course', null).groups, []);
+
+  const z = await JSZip.loadAsync(await makeSample({ settings: SETTINGS.replace('</assignment>', '  <assignment_group_identifierref>ghw</assignment_group_identifierref>\n</assignment>') }));
+  z.file(ASSIGNMENT_GROUPS, GROUPS_XML);
+  z.file(COURSE_SETTINGS, COURSE_XML);
+  z.file(GRADING_STANDARDS, STANDARDS_XML);
+  const pkg = await CanvasPackage.load(await z.generateAsync({ type: 'uint8array' }), 's.imscc');
+  const course = await buildCourse(pkg);
+  const asg = course.items.find((i) => i.kind === 'assignment');
+  assert.equal(asg.assignmentGroup.title, 'Homework & essays');
+  assert.equal(asg.points, 30);
+  assert.deepEqual(course.grading.groups[0].items, [asg]);
+  assert.deepEqual(course.gradingEntry.paths, [ASSIGNMENT_GROUPS, COURSE_SETTINGS, GRADING_STANDARDS]);
+  assert.equal(course.items.find((i) => i.kind === 'page').assignmentGroup, undefined, 'pages are not graded');
+
+  const plain = await buildCourse(await CanvasPackage.load(await makeSample(), 's.imscc'));
+  assert.deepEqual(plain.grading.ungrouped.map((i) => i.kind), ['assignment']);
 });
 
 test('rubrics: a missing rubric or broken rubrics.xml still opens the course', async () => {

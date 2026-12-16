@@ -22,6 +22,7 @@ export const KIND_LABELS = {
   module: 'Module',
   rubric: 'Rubric',
   subheader: 'Text header',
+  grading: 'Grading',
   other: 'Other',
 };
 
@@ -72,6 +73,78 @@ export function parseRubrics(xml) {
 function rubricRef(xml) {
   const m = xml && /<rubric_identifierref>\s*([^<\s]+)\s*<\/rubric_identifierref>/.exec(xml);
   return m ? m[1] : null;
+}
+
+/* ---- grading structure (read-only) ---- */
+
+export const ASSIGNMENT_GROUPS = 'course_settings/assignment_groups.xml';
+export const COURSE_SETTINGS = 'course_settings/course_settings.xml';
+export const GRADING_STANDARDS = 'course_settings/grading_standards.xml';
+
+// The grading structure: assignment groups with their weights and drop rules,
+// whether the weights count (Canvas: "Weight final grade based on assignment
+// groups"), and the letter-grade scheme. Items are attached in buildCourse.
+// Never written back. Each file is optional; a broken one gives an empty part.
+export function parseGrading(groupsXml, settingsXml, standardsXml) {
+  const text = (el, name) => { const c = firstChildByName(el, name); return c ? c.textContent.trim() : ''; };
+  const num = (s) => { const v = parseFloat(s); return Number.isFinite(v) ? v : null; };
+  const groups = [];
+  const gdoc = groupsXml ? parseXml(groupsXml).doc : null;
+  if (gdoc) {
+    for (const g of childrenByName(gdoc.documentElement, 'assignmentGroup')) {
+      const rules = { dropLowest: 0, dropHighest: 0, neverDrop: [] };
+      for (const r of childrenByName(firstChildByName(g, 'rules'), 'rule')) {
+        const type = text(r, 'drop_type');
+        if (type === 'drop_lowest') rules.dropLowest = num(text(r, 'drop_count')) || 0;
+        else if (type === 'drop_highest') rules.dropHighest = num(text(r, 'drop_count')) || 0;
+        else if (type === 'never_drop' && text(r, 'identifierref')) rules.neverDrop.push(text(r, 'identifierref'));
+      }
+      groups.push({
+        id: g.getAttribute('identifier'), title: text(g, 'title') || 'Untitled group',
+        position: num(text(g, 'position')), weight: num(text(g, 'group_weight')), ...rules, items: [],
+      });
+    }
+    groups.sort((a, b) => (a.position ?? Infinity) - (b.position ?? Infinity));
+  }
+  const sdoc = settingsXml ? parseXml(settingsXml).doc : null;
+  const setting = (name) => (sdoc ? text(sdoc.documentElement, name) : '');
+  const weighted = setting('group_weighting_scheme') === 'percent';
+  // Letter grades: off, Canvas's default scheme (no reference), or a scheme
+  // from grading_standards.xml. Its <data> lists [name, lower bound 0–1] pairs.
+  let scheme = null;
+  if (setting('grading_standard_enabled') === 'true') {
+    const ref = setting('grading_standard_identifier_ref');
+    scheme = { title: 'Canvas default scheme', rows: null };
+    const xdoc = ref && standardsXml ? parseXml(standardsXml).doc : null;
+    const std = xdoc && descendantsByName(xdoc.documentElement, 'gradingStandard').find((s) => s.getAttribute('identifier') === ref);
+    if (std) {
+      let rows = null;
+      try {
+        const data = JSON.parse(text(std, 'data'));
+        if (Array.isArray(data)) rows = data.filter((r) => Array.isArray(r) && r.length >= 2).map(([name, min]) => [String(name), Number(min)]);
+      } catch { /* not JSON: show the title only */ }
+      scheme = { title: text(std, 'title') || 'Grading scheme', rows };
+    } else if (ref) scheme = { title: 'A scheme that is not in this export', rows: null };
+  }
+  return { weighted, groups, ungrouped: [], scheme };
+}
+
+function assignmentGroupRef(xml) {
+  const m = xml && /<assignment_group_identifierref>\s*([^<\s]+)\s*<\/assignment_group_identifierref>/.exec(xml);
+  return m ? m[1] : null;
+}
+
+// Group settings of an assignment or graded discussion: null when it is not a
+// group assignment, otherwise { set, individually }. `set` is the name of the
+// group set (Canvas: "group category"), or null when the export leaves it out.
+// Course exports hold no groups or members (that is student data), only the
+// name of the group set. Read-only: the file is never written here.
+export function groupSettings(xml) {
+  if (!xml) return null;
+  const m = /<group_category>([^<]*)<\/group_category>/.exec(xml);
+  const set = m ? decodeEntities(m[1]).trim() || null : null;
+  if (!set && !/<has_group_category>\s*true\s*<\/has_group_category>/.test(xml)) return null;
+  return { set, individually: /<grade_group_students_individually>\s*true\s*</.test(xml) };
 }
 
 export function pointsPossible(xml) {
@@ -437,7 +510,7 @@ export async function buildCourse(pkg) {
           paths: [htmlPath, settings], state: await safe(async () => getXmlChildText(xml, 'workflow_state')),
           unpublished: await safe(async () => getXmlChildText(xml, 'workflow_state') === 'unpublished', false),
           fields, body: htmlPath ? htmlBody(htmlPath) : null,
-          rubricRef: rubricRef(xml), gradedIn: settings,
+          rubricRef: rubricRef(xml), gradedIn: settings, group: groupSettings(xml),
           note: htmlPath ? null : 'This assignment has no description file in the export.',
         });
       } else if (t === 'imsdt_xmlv1p1') {
@@ -464,6 +537,7 @@ export async function buildCourse(pkg) {
           title: getXmlChildText(topicXml, 'title') || r.id, paths: [topicPath, metaPath],
           fields: [titleField], body: hasXmlChild(topicXml, 'text') ? xmlHtmlBody(topicPath, 'text') : null,
           rubricRef: isAnn ? null : rubricRef(metaXml), gradedIn: metaPath,
+          group: isAnn ? null : groupSettings(metaXml),
           unpublished: metaXml ? await safe(async () => getXmlChildText(metaXml, 'workflow_state') === 'unpublished', false) : false,
         });
       } else if (t.startsWith('imsqti')) {
@@ -602,10 +676,35 @@ export async function buildCourse(pkg) {
     if (it.rubricEntry) it.rubricEntry.usedBy.push(it);
   }
 
+  // Grading: every graded assignment, discussion and quiz in its assignment group.
+  const readOpt = async (p) => (pkg.has(p) ? safe(() => pkg.readText(p), null) : null);
+  const grading = await safe(async () => parseGrading(await readOpt(ASSIGNMENT_GROUPS), await readOpt(COURSE_SETTINGS), await readOpt(GRADING_STANDARDS)),
+    { weighted: false, groups: [], ungrouped: [], scheme: null });
+  const groupById = new Map(grading.groups.map((g) => [g.id, g]));
+  for (const it of items) {
+    const file = it.kind === 'quiz' ? it.metaPath : it.kind === 'assignment' || it.kind === 'discussion' ? it.gradedIn : null;
+    const xml = file && pkg.has(file) ? await safe(() => pkg.readText(file), null) : null;
+    if (!xml) continue;
+    // Ungraded discussions have no nested <assignment>; practice quizzes and surveys are not graded.
+    if (it.kind === 'discussion' && !/<assignment[\s>]/.test(xml)) continue;
+    if (it.kind === 'quiz' && /<quiz_type>\s*(practice_quiz|survey)\s*</.test(xml)) continue;
+    it.points = pointsPossible(xml);
+    it.omitted = /<omit_from_final_grade>\s*true\s*</.test(xml);
+    const g = groupById.get(assignmentGroupRef(xml));
+    it.assignmentGroup = g || null;
+    (g ? g.items : grading.ungrouped).push(it);
+  }
+
   // Module names and text headers that can be renamed, see moduleEditor.
   const titleEdits = [...modules, ...subheaders].map((n) => n.edit).filter(Boolean);
 
-  return { title: manifest.title || pkg.name, manifest, items, modules, byResource, pagesBySlug, byIdentifier, rubrics, titleEdits };
+  // A read-only entry for the navigation that opens the grading overview.
+  const gradingEntry = grading.groups.length || grading.ungrouped.length || grading.scheme ? {
+    kind: 'grading', key: 'grading', title: 'Grading', fields: [], body: null,
+    paths: [ASSIGNMENT_GROUPS, COURSE_SETTINGS, GRADING_STANDARDS].filter((p) => pkg.has(p)),
+  } : null;
+
+  return { title: manifest.title || pkg.name, manifest, items, modules, byResource, pagesBySlug, byIdentifier, rubrics, titleEdits, grading, gradingEntry };
 }
 
 // Friendly label for a path, used in diff and validation lists.

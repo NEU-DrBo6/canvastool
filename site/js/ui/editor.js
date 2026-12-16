@@ -196,9 +196,11 @@ export class EditorView {
         onclick: () => { this.outlineMode = m; seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.m === m))); this.renderOutline(); },
         dataset: { m },
       }, label)));
-    // The syllabus sits above the tabs so it is one click away from every view.
+    // The syllabus and the grading overview sit above the tabs so they are one click away from every view.
     const syl = this.course.items.find((i) => i.kind === 'syllabus');
-    this.pinned = h('nav', { class: 'outline-pinned', 'aria-label': 'Syllabus', hidden: !syl }, syl ? this.outlineEntry(syl) : null);
+    const grading = this.course.gradingEntry;
+    this.pinned = h('nav', { class: 'outline-pinned', 'aria-label': 'Syllabus and grading', hidden: !syl && !grading },
+      syl ? this.outlineEntry(syl) : null, grading ? this.outlineEntry(grading) : null);
     this.outline = h('nav', { class: 'outline', 'aria-label': 'Course content' });
     this.pane = h('section', { class: 'pane' });
     this.search.addEventListener('keydown', (e) => {
@@ -240,7 +242,8 @@ export class EditorView {
   // Course items plus the module rename entries, by key.
   findByKey(key) {
     return this.course.items.find((i) => i.key === key)
-      || this.course.titleEdits.find((e) => e.key === key);
+      || this.course.titleEdits.find((e) => e.key === key)
+      || (this.course.gradingEntry && this.course.gradingEntry.key === key ? this.course.gradingEntry : null);
   }
 
   moduleSummary(mod) {
@@ -279,6 +282,7 @@ export class EditorView {
       type: 'button', class: 'ol-item' + (this.current === it ? ' active' : '') + (why ? ' unpub' : ''), style: `--depth:${depth}`,
       dataset: { key: it.key }, onclick: () => this.openItem(it), title: why,
     }, h('span', { class: 'kind-dot kind-' + it.kind, title: KIND_LABELS[it.kind] }), h('span', { class: 'ol-label' }, label || it.title),
+    groupBadge(it.group),
     dueBadge(it.due),
     h('span', { class: 'mod-dot', title: 'Edited', hidden: !this.itemModified(it) }));
   }
@@ -317,9 +321,22 @@ export class EditorView {
       }
       if (!this.course.modules.length) empty('This export has no modules. Use “All”.');
     } else if (this.outlineMode === 'assignments') {
-      const its = ofKind('assignment');
-      this.outline.append(...its.map((i) => this.outlineEntry(i)));
-      if (!its.length) empty(q ? 'No assignments match.' : 'This export has no assignments.');
+      // Like Canvas's Assignments page: every graded item, by assignment group.
+      const { groups, ungrouped, weighted } = this.course.grading;
+      const keep = (list) => list.filter((i) => match(i.title) && !(hide && i.unpublished)).sort(byTitle);
+      const sections = [...groups.map((g) => [g.title + (weighted && g.weight !== null ? ` · ${fmtPct(g.weight)}` : ''), keep(g.items)]),
+        [groups.length ? 'Not in an assignment group' : 'Assignments', keep(ungrouped)]];
+      // Assignments the grading data missed (no settings file) still get listed.
+      const placed = new Set([...groups.flatMap((g) => g.items), ...ungrouped]);
+      sections[sections.length - 1][1].push(...ofKind('assignment').filter((i) => !placed.has(i)));
+      let any = false;
+      for (const [label, its] of sections) {
+        if (!its.length) continue;
+        any = true;
+        this.outline.append(h('details', { class: 'ol-module', open: true },
+          h('summary', {}, `${label} (${its.length})`), its.map((i) => this.outlineEntry(i))));
+      }
+      if (!any) empty(q ? 'No assignments match.' : 'This export has no assignments.');
     } else if (this.outlineMode === 'discussions') {
       let any = false;
       for (const [kind, label] of [['discussion', 'Discussions'], ['announcement', 'Announcements']]) {
@@ -408,11 +425,14 @@ export class EditorView {
     this.pane.append(h('header', { class: 'item-head' },
       h('div', {}, h('span', { class: 'badge kind-' + it.kind }, KIND_LABELS[it.kind]),
         (it.publish ? !it.publish.current : it.unpublished) ? h('span', { class: 'badge badge-state' }, 'Unpublished')
-          : it.state && it.state !== 'active' && it.state !== 'published' ? h('span', { class: 'badge badge-state' }, it.state) : null, modBadge),
+          : it.state && it.state !== 'active' && it.state !== 'published' ? h('span', { class: 'badge badge-state' }, it.state) : null,
+        it.group ? h('span', { class: 'badge badge-group' }, 'Group') : null, modBadge),
       titleEl,
       h('div', { class: 'item-paths muted small' }, it.paths.join(' · ')),
       h('div', { class: 'item-actions' }, it.publish ? this.publishButton(it) : null, revertBtn)));
     if (it.note) this.pane.append(h('p', { class: 'note' }, it.note));
+    if (it.assignmentGroup !== undefined) this.pane.append(this.gradingLine(it));
+    if (it.group) this.pane.append(this.groupNote(it));
     if (it.publish && it.publish.mixed) {
       this.pane.append(h('p', { class: 'note note-warn' },
         'The published state is not the same everywhere it is stored (the item and its module entries disagree). Switching it once sets all of them to the same value.'));
@@ -450,6 +470,7 @@ export class EditorView {
     else if (it.kind === 'file') await this.renderFile(it);
     if (it.kind === 'quiz') await this.renderQuizQuestions(it);
     if (it.rubricRef) await this.renderRubricSection(it);
+    if (it.kind === 'grading') await this.renderGrading();
     if (!it.body && it.paths.some((p) => this.pkg.isModified(p))) this.pane.append(this.changesFor(it.paths));
   }
 
@@ -550,6 +571,133 @@ export class EditorView {
 
   itemLink(it) {
     return h('button', { type: 'button', class: 'linklike', onclick: () => this.openItem(it) }, it.title);
+  }
+
+  // Where a graded item counts: its assignment group and that group's weight.
+  gradingLine(it) {
+    const g = it.assignmentGroup;
+    const { weighted } = this.course.grading;
+    const open = this.course.gradingEntry
+      ? h('button', { type: 'button', class: 'linklike', onclick: () => this.openItem(this.course.gradingEntry) }, 'See grading')
+      : null;
+    return h('p', { class: 'grading-line muted small' },
+      g ? ['Assignment group: ', h('strong', {}, g.title),
+        weighted && g.weight !== null ? ` (${fmtPct(g.weight)} of the final grade)` : '']
+        : 'Not in an assignment group',
+      it.omitted ? ' · Does not count toward the final grade' : '',
+      open ? [' · ', open] : null);
+  }
+
+  // Points of a graded item as they are now (they can be edited).
+  async livePoints(it) {
+    const file = it.kind === 'quiz' ? it.metaPath : it.gradedIn;
+    if (!file || !this.pkg.has(file)) return it.points ?? null;
+    return pointsPossible(await this.pkg.readText(file));
+  }
+
+  // The grading overview: assignment groups, weights, drop rules, each item's
+  // share of the final grade, and the letter-grade scheme. Read-only.
+  async renderGrading() {
+    const { weighted, groups, ungrouped, scheme } = this.course.grading;
+    const pts = new Map();
+    for (const it of [...groups.flatMap((g) => g.items), ...ungrouped]) pts.set(it, await this.livePoints(it));
+    // Canvas leaves unpublished items and items that do not count out of the grade.
+    const counts = (i) => !i.omitted && !i.unpublished;
+    const counted = (list) => list.filter(counts);
+    const sum = (list) => counted(list).reduce((s, i) => s + (pts.get(i) || 0), 0);
+    const allPoints = sum([...groups.flatMap((g) => g.items), ...ungrouped]);
+    // Weighted: Canvas leaves out groups with nothing to grade and scales the rest up to 100%.
+    const live = groups.filter((g) => sum(g.items) > 0);
+    const liveWeight = live.reduce((s, g) => s + (g.weight || 0), 0);
+    const weightSum = groups.reduce((s, g) => s + (g.weight || 0), 0);
+    const share = (it, g) => {
+      if (!counts(it) || !pts.get(it)) return null;
+      if (!weighted) return allPoints ? (100 * pts.get(it)) / allPoints : null;
+      if (!g || !liveWeight) return null;
+      return ((g.weight || 0) / liveWeight) * 100 * (pts.get(it) / sum(g.items));
+    };
+    const rules = (g) => [
+      g.dropLowest ? `Drop the lowest ${g.dropLowest}` : null,
+      g.dropHighest ? `Drop the highest ${g.dropHighest}` : null,
+      g.neverDrop.length ? `Never drop ${g.neverDrop.length} item${g.neverDrop.length === 1 ? '' : 's'}` : null,
+    ].filter(Boolean).join(' · ');
+
+    this.pane.append(h('p', { class: 'note' }, weighted
+      ? 'The final grade is weighted by assignment group: each group counts for its percentage, whatever its points.'
+      : 'Assignment groups are not weighted: the final grade is the points earned out of all points possible.'));
+    if (weighted && groups.length && Math.abs(weightSum - 100) > 1e-6) {
+      this.pane.append(h('p', { class: 'note note-warn' },
+        `The group weights add up to ${fmtPct(weightSum)}, not 100%. Canvas still uses them as they are, so a full score gives ${fmtPct(weightSum)}.`));
+    }
+
+    if (groups.length) {
+      this.pane.append(h('h3', { class: 'section-head' }, 'Assignment groups'),
+        h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading' },
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Group'), weighted ? h('th', { scope: 'col', class: 'num' }, 'Weight') : null,
+            h('th', { scope: 'col', class: 'num' }, 'Items'), h('th', { scope: 'col', class: 'num' }, 'Points'), h('th', { scope: 'col' }, 'Rules'))),
+          h('tbody', {}, groups.map((g) => h('tr', {},
+            h('th', { scope: 'row' }, g.title), weighted ? h('td', { class: 'num' }, g.weight === null ? '—' : fmtPct(g.weight)) : null,
+            h('td', { class: 'num' }, String(g.items.length)), h('td', { class: 'num' }, fmtPoints(sum(g.items))),
+            h('td', { class: 'small' }, rules(g) || h('span', { class: 'muted' }, '—'))))),
+          h('tfoot', {}, h('tr', {}, h('th', { scope: 'row' }, 'Total'), weighted ? h('td', { class: 'num' }, fmtPct(weightSum)) : null,
+            h('td', { class: 'num' }, String(groups.reduce((s, g) => s + g.items.length, 0) + ungrouped.length)),
+            h('td', { class: 'num' }, fmtPoints(allPoints)), h('td', {}))))));
+    }
+
+    // Each group's items with their points and share of the final grade.
+    const itemTable = (list, g) => h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Item'), h('th', { scope: 'col', class: 'num' }, 'Points'),
+        h('th', { scope: 'col', class: 'num', title: 'Before dropped scores, assuming every item is graded' }, 'Share of grade'))),
+      h('tbody', {}, [...list].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true })).map((it) => {
+        const s = share(it, g);
+        return h('tr', { class: it.unpublished ? 'unpub' : null },
+          h('td', {}, h('span', { class: 'kind-dot kind-' + it.kind, title: KIND_LABELS[it.kind] }), ' ', this.itemLink(it),
+            it.group ? [' ', groupBadge(it.group)] : null,
+            it.unpublished ? h('span', { class: 'muted small' }, ' · unpublished, not counted') : null,
+            it.omitted ? h('span', { class: 'muted small' }, ' · does not count') : null,
+            g && g.neverDrop.includes(it.resourceId) ? h('span', { class: 'muted small' }, ' · never dropped') : null),
+          h('td', { class: 'num' }, pts.get(it) === null ? '—' : fmtPoints(pts.get(it))),
+          h('td', { class: 'num' }, s === null ? '—' : fmtPct(s)));
+      }))));
+    for (const g of groups) {
+      const head = g.title + (weighted && g.weight !== null ? ` · ${fmtPct(g.weight)}` : '');
+      const box = h('details', { class: 'rubric-box', open: true }, h('summary', {}, `${head} (${g.items.length})`));
+      if (weighted && g.items.length && !sum(g.items)) box.append(h('p', { class: 'muted small' }, 'Nothing here counts yet (no published items with points), so Canvas leaves this group out and scales the other weights up.'));
+      box.append(g.items.length ? itemTable(g.items, g) : h('p', { class: 'muted small' }, 'No graded items in this group.'));
+      this.pane.append(box);
+    }
+    if (ungrouped.length) {
+      this.pane.append(h('details', { class: 'rubric-box', open: true },
+        h('summary', {}, `Not in an assignment group (${ungrouped.length})`), itemTable(ungrouped, null)));
+    }
+    this.pane.append(h('p', { class: 'muted small' },
+      'Points and shares leave out unpublished items and items that do not count. Shares ignore dropped scores and assume every item is graded. Practice quizzes, surveys and ungraded discussions are not listed. '
+      + 'Groups, weights and rules are read-only here. Change them in Canvas.'));
+
+    if (scheme) {
+      this.pane.append(h('h3', { class: 'section-head' }, `Letter grades: ${scheme.title}`));
+      if (scheme.rows && scheme.rows.length) {
+        this.pane.append(h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading grading-scheme' },
+          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Grade'), h('th', { scope: 'col', class: 'num' }, 'From'))),
+          h('tbody', {}, scheme.rows.map(([name, min]) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', { class: 'num' }, fmtPct(min * 100))))))));
+      } else {
+        this.pane.append(h('p', { class: 'muted small' }, 'The cut-offs of this scheme are not in the export.'));
+      }
+    } else {
+      this.pane.append(h('p', { class: 'muted small' }, 'Letter grades are not turned on for this course.'));
+    }
+  }
+
+  // Group settings of an assignment or graded discussion (read-only).
+  groupNote(it) {
+    const g = it.group;
+    const what = it.kind === 'discussion' ? 'group discussion' : 'group assignment';
+    const others = g.set ? this.course.items.filter((x) => x !== it && x.group && x.group.set === g.set) : [];
+    return h('div', { class: 'note group-note' },
+      h('p', {}, h('strong', {}, `This is a ${what}`), g.set ? [' for the group set ', h('strong', {}, `“${g.set}”`), '.'] : '. The export does not name the group set.'),
+      it.kind === 'assignment' ? h('p', {}, g.individually ? 'Each student is graded individually.' : 'One grade is given to the whole group.') : null,
+      others.length ? h('p', {}, 'Same group set: ', others.map((o, i) => [i ? ', ' : '', this.itemLink(o)])) : null,
+      h('p', { class: 'small' }, 'Course exports contain only the group set’s name, not its groups or their members. Group settings are read-only here.'));
   }
 
   // Below an assignment or graded discussion.
@@ -751,6 +899,12 @@ export class EditorView {
   }
 }
 
+// "Group" badge for a navigation row, with the group set in the tooltip.
+function groupBadge(group) {
+  if (!group) return null;
+  return h('span', { class: 'group-badge', title: group.set ? `Group set: ${group.set}` : 'Group assignment' }, 'Group');
+}
+
 // Due date (or to-do date) badge for a navigation row: "Sep 17", with the year
 // when it is not this year. Past dates are muted.
 function dueBadge(due) {
@@ -760,6 +914,10 @@ function dueBadge(due) {
   const short = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
   const long = d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
   return h('span', { class: 'due-badge' + (due.label === 'To do' ? ' due-todo' : '') + (d < now ? ' due-past' : ''), title: `${due.label === 'To do' ? 'To-do date' : 'Due'}: ${long}` }, short);
+}
+
+function fmtPct(n) {
+  return `${Number.isInteger(n) ? n : +n.toFixed(1)}%`;
 }
 
 function fmtPoints(n) {
