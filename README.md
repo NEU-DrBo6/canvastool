@@ -3,9 +3,11 @@
 A static web app for working with Canvas course exports (`.imscc`):
 
 - **Review & Edit**: browse a course export by module or by type, and make small edits to pages, assignments (title, description, points, dates), discussions and announcements, the syllabus, quiz descriptions and web links. Then download a package to import back into Canvas.
-- **Compare & Merge**: open two versions of the same course, see every difference down to the word, accept or reject each change, and download the merged result (or open it in the editor).
+- **Compare & Merge**: open two versions of the same course, see every difference down to the word, accept or reject each change, and download the merged result (or open it in the editor). Pages open side by side with the differences highlighted, module and item changes (renames, additions, moves) are listed in plain words under *Course structure*, and after each decision the next undecided change opens.
 
-Everything runs in the browser. Course files are never uploaded, and there is no server or database.
+Both views have keyboard shortcuts. A hint sits under the navigation, and <kbd>?</kbd> lists them all.
+
+Everything runs in the browser. Course files are never uploaded, and there is no server. Edits are saved in the browser's IndexedDB as you type (`site/js/autosave.js`), together with a copy of the original export, so a closed or crashed tab can be resumed from the start page. The saved copy is removed after a download or when discarded.
 
 ## Keeping the package importable
 

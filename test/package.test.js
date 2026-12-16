@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { CanvasPackage } from '../site/js/package.js';
 import { buildCourse } from '../site/js/course.js';
 import { validateAgainstOriginal } from '../site/js/validate.js';
-import { comparePackages, MergeState } from '../site/js/compare.js';
+import { comparePackages, MergeState, structureChanges } from '../site/js/compare.js';
 
 const MANIFEST = `<?xml version="1.0" encoding="UTF-8"?>
 <manifest identifier="gm" xmlns="http://www.imsglobal.org/xsd/imsccv1p1/imscp_v1p1">
@@ -236,6 +236,28 @@ test('compare and merge: accepted blocks only', async () => {
   const merged2 = await st.build('m.imscc');
   const v2 = await validateAgainstOriginal(merged2);
   assert.ok(v2.newWarnings.some((i) => i.path === 'web_resources/new.png'));
+});
+
+test('compare: a module rename is listed as a structure change tied to both files', async () => {
+  const bytes = await makeSample();
+  const A = await CanvasPackage.load(bytes, 'a.imscc');
+  const Bedit = await CanvasPackage.load(bytes, 'b.imscc');
+  await (await buildCourse(Bedit)).modules[0].edit.fields[0].set(Bedit, 'Week One & more');
+  const B = await CanvasPackage.load(await Bedit.generate({ type: 'uint8array' }), 'b.imscc');
+
+  const list = await comparePackages(A, B);
+  const [courseA, courseB] = await Promise.all([buildCourse(A), buildCourse(B)]);
+  const changes = structureChanges(courseA, courseB, list);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].kind, 'module-renamed');
+  assert.equal(changes[0].text, 'Module renamed: “Week 1” → “Week One & more”');
+  assert.deepEqual(changes[0].blocks.map((b) => b.path).sort(), ['course_settings/module_meta.xml', 'imsmanifest.xml']);
+
+  // Accepting the structure change's blocks carries the rename into the merge.
+  const st = new MergeState(A, B, list);
+  for (const b of changes[0].blocks) st.set(b.path, b.id, true);
+  const merged = await st.build('m.imscc');
+  assert.equal((await buildCourse(merged)).modules[0].edit.title, 'Week One & more');
 });
 
 // Optional: run against a real export in Sample/ (not committed).

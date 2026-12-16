@@ -9,6 +9,10 @@ import { formatBytes, isTextPath, parseXml, descendantsByName } from '../util.js
 import { VisualEditor } from './richtext.js';
 import { renderPreview, blobUrlFor, mimeFor } from './content.js';
 import { renderDiff, showValidation, pickLink, confirmDialog } from './widgets.js';
+import { Autosaver, packageId, listSessions, getSession, getOriginal, deleteSession, applySession } from '../autosave.js';
+import { ALT, MOD, primary, altOnly, isTyping, shortcutsBlocked, shortcutHint, showShortcuts } from './shortcuts.js';
+
+const TABS = [['visual', 'Visual'], ['html', 'HTML'], ['preview', 'Preview'], ['changes', 'Changes']];
 
 export class EditorView {
   constructor(root) {
@@ -19,10 +23,25 @@ export class EditorView {
     this.outlineMode = 'modules';
     this.bodyTab = 'visual';
     this.pending = null; // pending debounced commit
+    this.autosave = null; // keeps edits in the browser, see autosave.js
+    this.showTab = null;  // switches the body tab of the open item
     this.renderStart();
+    document.addEventListener('keydown', (e) => this.onKey(e));
   }
 
   hasUnsavedChanges() { return !!(this.pkg && this.pkg.changedPaths().length); }
+
+  // Leaving the page loses work only if the edits are not (yet) in browser storage.
+  unloadRisk() {
+    if (!this.hasUnsavedChanges()) return false;
+    return !this.autosave || !this.autosave.safe || !!this.pending;
+  }
+
+  // Writes pending edits now (page is being hidden or closed).
+  async saveNow() {
+    await this.flush();
+    if (this.autosave) await this.autosave.flush();
+  }
 
   renderStart() {
     clear(this.root);
@@ -33,8 +52,56 @@ export class EditorView {
         h('ul', { class: 'bullets' },
           h('li', {}, 'Everything happens in your browser. The file is never uploaded anywhere.'),
           h('li', {}, 'Only the files you edit change. Every other file in the package is written back byte-for-byte.'),
-          h('li', {}, 'Before downloading, the package is checked so your edits cannot break the import.'))),
-      dropZone({ title: 'Open a Canvas export', onFile: (f) => this.loadFile(f) })));
+          h('li', {}, 'Before downloading, the package is checked so your edits cannot break the import.'),
+          h('li', {}, 'Edits are saved in this browser as you type, so closing the tab does not lose them. They are cleared once you download the package.'))),
+      h('div', { class: 'start-side' },
+        this.resumeBox = h('div', { class: 'resume', hidden: true }),
+        dropZone({ title: 'Open a Canvas export', onFile: (f) => this.loadFile(f) }))));
+    this.renderResume();
+  }
+
+  // "Pick up where you left off": sessions saved in the browser.
+  async renderResume() {
+    const box = this.resumeBox;
+    const sessions = await listSessions();
+    if (!box || !box.isConnected) return;
+    clear(box);
+    box.hidden = !sessions.length;
+    if (!sessions.length) return;
+    const when = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    box.append(h('h2', {}, 'Pick up where you left off'), h('p', { class: 'muted small' }, 'These edits were saved in this browser and have not been downloaded yet.'));
+    for (const ses of sessions) {
+      const discard = async () => {
+        if (!(await confirmDialog('Discard saved edits?', `Delete the ${ses.count} changed file(s) saved for “${ses.title}”? This cannot be undone.`, 'Discard'))) return;
+        await deleteSession(ses.id);
+        this.renderResume();
+      };
+      box.append(h('div', { class: 'resume-item' },
+        h('div', { class: 'resume-text' },
+          h('div', { class: 'resume-title' }, ses.title),
+          h('div', { class: 'muted small' }, `${ses.name} · ${ses.count} changed file${ses.count === 1 ? '' : 's'} · saved ${when(ses.savedAt)}`),
+          ses.hasOriginal ? null : h('div', { class: 'muted small' }, 'Open this export again to get these edits back.')),
+        h('div', { class: 'resume-actions' },
+          ses.hasOriginal ? h('button', { type: 'button', class: 'btn btn-primary btn-sm', onclick: () => this.resume(ses) }, 'Resume') : null,
+          h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: discard }, 'Discard'))));
+    }
+  }
+
+  async resume(ses) {
+    try {
+      const pkg = await withBusy('Opening saved edits…', async () => {
+        const bytes = await getOriginal(ses.id);
+        if (!bytes) throw new Error('The saved copy of this export is gone. Open the export again to get these edits back.');
+        const p = await CanvasPackage.load(bytes, ses.name);
+        applySession(p, ses);
+        return p;
+      });
+      await this.open(pkg, { restored: true });
+      toast(`Restored ${ses.count} changed file${ses.count === 1 ? '' : 's'}.`, 'ok');
+    } catch (e) {
+      console.error(e);
+      toast(e.message || String(e), 'error');
+    }
   }
 
   async loadFile(file) {
@@ -47,12 +114,34 @@ export class EditorView {
     }
   }
 
-  async open(pkg) {
+  async open(pkg, { restored = false } = {}) {
     if (this.hasUnsavedChanges() && pkg !== this.pkg) {
-      if (!(await confirmDialog('Discard changes?', 'The package that is open has changes that were not downloaded. Open the new one anyway?', 'Discard and open'))) return;
+      if (this.autosave && this.autosave.safe) {
+        toast('The edits to the previous package stay saved in this browser. Resume them from the start page.');
+      } else if (!(await confirmDialog('Discard changes?', 'The package that is open has changes that were not downloaded. Open the new one anyway?', 'Discard and open'))) return;
     }
+    await this.flush();
+    if (this.autosave) { await this.autosave.stop(); this.autosave = null; }
+
+    // The same export was edited before and the edits were not downloaded: offer them back.
+    if (!restored && !pkg.changedPaths().length) {
+      const ses = await getSession(packageId(pkg));
+      if (ses) {
+        const when = new Date(ses.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+        const ok = await confirmDialog('Restore your edits?',
+          `This export has ${ses.count} changed file${ses.count === 1 ? '' : 's'} saved in this browser from ${when} that were never downloaded. Restore them?`,
+          'Restore edits', 'Open without them');
+        if (ok) { applySession(pkg, ses); toast(`Restored ${ses.count} changed file${ses.count === 1 ? '' : 's'}.`, 'ok'); }
+      }
+    }
+
     this.pkg = pkg;
     this.course = await withBusy('Reading course…', () => buildCourse(pkg));
+    this.autosave = new Autosaver(pkg, { title: this.course.title });
+    this.autosave.onError = () => toast('Your edits could not be saved in this browser. Download the package before closing the tab.', 'warn');
+    this.autosave.onSaved = () => this.refreshSaveState();
+    // A package that arrives with edits (from Compare, or restored) is saved straight away.
+    if (pkg.changedPaths().length) { this.autosave.schedule(); this.autosave.flush(); }
     this.current = null;
     this.unsub && this.unsub();
     this.unsub = pkg.onChange(() => this.refreshMarkers());
@@ -69,6 +158,7 @@ export class EditorView {
       h('div', { class: 'ws-title' },
         h('div', { class: 'ws-course' }, this.course.title),
         h('div', { class: 'ws-file muted' }, this.pkg.name)),
+      this.saveState = h('span', { class: 'save-state muted small', 'aria-live': 'polite' }),
       this.changeChip,
       h('button', { type: 'button', class: 'btn', onclick: () => this.check() }, 'Check package'),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => this.download() }, 'Download .imscc'),
@@ -88,16 +178,35 @@ export class EditorView {
     this.pinned = h('nav', { class: 'outline-pinned', 'aria-label': 'Syllabus', hidden: !syl }, syl ? this.outlineEntry(syl) : null);
     this.outline = h('nav', { class: 'outline', 'aria-label': 'Course content' });
     this.pane = h('section', { class: 'pane' });
-    this.root.append(bar, splitLayout(h('aside', { class: 'sidebar' }, this.pinned, seg, this.search, this.outline), this.pane));
+    this.search.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); this.search.value = ''; this.renderOutline(); this.search.blur(); }
+      else if (e.key === 'Enter') { e.preventDefault(); const first = this.visibleEntries()[0]; if (first) { this.openItem(this.findByKey(first.dataset.key)); first.focus(); } }
+    });
+    const hint = shortcutHint([
+      [[[ALT, '↑'], [ALT, '↓']], 'previous / next item'],
+      [[[MOD, 'S']], 'download'],
+    ], () => this.showShortcuts());
+    this.root.append(bar, splitLayout(h('aside', { class: 'sidebar' }, this.pinned, seg, this.search, this.outline, hint), this.pane));
     this.renderOutline();
     this.refreshMarkers();
   }
 
-  close() {
-    const doClose = () => { this.flush(); this.pkg = null; this.course = null; this.unsub && this.unsub(); this.renderStart(); };
-    if (this.hasUnsavedChanges()) {
-      confirmDialog('Close package?', 'Your changes have not been downloaded and will be lost.', 'Close without saving').then((ok) => ok && doClose());
-    } else doClose();
+  async close() {
+    await this.flush();
+    const doClose = async (keep) => {
+      if (this.autosave) { await (keep ? this.autosave.stop() : this.autosave.discard()); this.autosave = null; }
+      this.pkg = null; this.course = null; this.showTab = null;
+      this.unsub && this.unsub();
+      this.renderStart();
+    };
+    if (!this.hasUnsavedChanges()) return doClose(false);
+    if (this.autosave && !this.autosave.failed) {
+      // The edits are in browser storage: closing keeps them for later.
+      await doClose(true);
+      toast('Your edits stay saved in this browser. Resume or discard them here on the start page.');
+    } else if (await confirmDialog('Close package?', 'Your changes have not been downloaded and could not be saved in this browser. They will be lost.', 'Close without saving')) {
+      await doClose(false);
+    }
   }
 
   itemModified(it) { return it.isModified ? it.isModified() : it.paths.some((p) => this.pkg.isModified(p)); }
@@ -187,6 +296,7 @@ export class EditorView {
   refreshMarkers() {
     if (!this.pkg) return;
     const n = this.pkg.changedPaths().length;
+    this.refreshSaveState();
     this.changeChip.textContent = n ? `${n} changed file${n === 1 ? '' : 's'}` : 'No changes';
     this.changeChip.classList.toggle('chip-active', n > 0);
     for (const el of this.root.querySelectorAll('.sidebar [data-key]')) {
@@ -197,6 +307,17 @@ export class EditorView {
     if (this.itemHeader) this.itemHeader();
   }
 
+  // "Saved in this browser" next to the change counter.
+  refreshSaveState() {
+    if (!this.saveState || !this.pkg) return;
+    const a = this.autosave;
+    const n = this.pkg.changedPaths().length;
+    if (!n) { this.saveState.textContent = ''; return; }
+    if (a && a.failed) { this.saveState.textContent = 'Not saved in this browser'; this.saveState.className = 'save-state small save-bad'; return; }
+    this.saveState.className = 'save-state muted small';
+    this.saveState.textContent = !a || !a.safe ? 'Saving…' : '✓ Saved in this browser';
+  }
+
   flush() {
     if (this.pending) { const p = this.pending; this.pending = null; return p.flush(); }
     return null;
@@ -205,6 +326,7 @@ export class EditorView {
   async openItem(it) {
     await this.flush();
     this.current = it;
+    this.showTab = null;
     for (const el of this.root.querySelectorAll('.sidebar [data-key]')) el.classList.toggle('active', el.dataset.key === it.key);
     clear(this.pane);
     this.pane.scrollTop = 0;
@@ -260,7 +382,7 @@ export class EditorView {
   }
 
   renderBody(it) {
-    const tabs = [['visual', 'Visual'], ['html', 'HTML'], ['preview', 'Preview'], ['changes', 'Changes']];
+    const tabs = TABS;
     const tabBar = h('div', { class: 'tabs', role: 'tablist' });
     const panel = h('div', { class: 'tab-panel' });
     const show = async (tab) => {
@@ -271,7 +393,10 @@ export class EditorView {
       const body = await it.body.get(this.pkg);
       const commit = async (html) => { if (this.current === it) await it.body.set(this.pkg, html); };
       if (tab === 'visual') {
-        const ed = new VisualEditor(panel, { pkg: this.pkg, pickLink: (cur) => pickLink(this.course, cur), onChange: () => { this.pending = save; save(); } });
+        const ed = new VisualEditor(panel, {
+          pkg: this.pkg, pickLink: (cur) => pickLink(this.course, cur), onChange: () => { this.pending = save; save(); },
+          onKey: (e) => this.onKey(e),
+        });
         const save = debounce(() => commit(ed.getHtml()), 500);
         await ed.load(body);
       } else if (tab === 'html') {
@@ -295,9 +420,11 @@ export class EditorView {
       }
     };
     for (const [id, label] of tabs) {
-      tabBar.append(h('button', { type: 'button', role: 'tab', class: 'tab', dataset: { tab: id }, onclick: () => show(id) }, label));
+      const n = TABS.findIndex((t) => t[0] === id) + 1;
+      tabBar.append(h('button', { type: 'button', role: 'tab', class: 'tab', dataset: { tab: id }, title: `${label} (${ALT}+${n})`, onclick: () => show(id) }, label));
     }
     this.pane.append(tabBar, panel);
+    this.showTab = show;
     show(this.bodyTab);
   }
 
@@ -374,6 +501,7 @@ export class EditorView {
   async showChanges() {
     await this.flush();
     this.current = null;
+    this.showTab = null;
     this.itemHeader = null;
     for (const el of this.root.querySelectorAll('.sidebar [data-key]')) el.classList.remove('active');
     clear(this.pane);
@@ -408,6 +536,68 @@ export class EditorView {
     const blob = await withBusy('Building package…', (progress) => this.pkg.generate({ type: 'blob', onProgress: progress }));
     const base = this.pkg.name.replace(/\.(imscc|zip)$/i, '');
     downloadBlob(blob, `${base}-edited.imscc`);
+    if (this.autosave) { await this.autosave.markSaved(); this.refreshSaveState(); }
     toast('Package downloaded. Import it in Canvas via Settings → Import Course Content → Canvas Course Export Package.', 'ok');
+  }
+
+  // --- keyboard shortcuts ---
+
+  // Navigation rows that are on screen (not inside a collapsed module), in order.
+  visibleEntries() {
+    return [...this.root.querySelectorAll('.sidebar [data-key]')].filter((el) => el.getClientRects().length);
+  }
+
+  stepItem(dir) {
+    const rows = this.visibleEntries();
+    if (!rows.length) return;
+    const i = rows.findIndex((el) => el.classList.contains('active'));
+    const next = rows[i < 0 ? (dir > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, i + dir))];
+    const it = this.findByKey(next.dataset.key);
+    if (!it || it === this.current) return;
+    next.scrollIntoView({ block: 'nearest' });
+    this.openItem(it);
+  }
+
+  shortcutGroups() {
+    return [
+      ['Moving around', [
+        [[[ALT, '↓']], 'Next item in the navigation'],
+        [[[ALT, '↑']], 'Previous item in the navigation'],
+        [[['/']], 'Filter by title (Enter opens the first match, Esc clears)'],
+        [[[ALT, 'C']], 'Show all changes'],
+      ]],
+      ['Editing', [
+        [[[ALT, '1–4']], 'Visual, HTML, Preview or Changes tab'],
+        [[[MOD, 'K']], 'Insert or edit a link (visual editor)'],
+        [[[MOD, 'Z']], 'Undo (visual editor)'],
+        [[], 'Edits are saved in this browser as you type.'],
+      ]],
+      ['Package', [
+        [[[MOD, 'S']], 'Check and download the package'],
+        [[[MOD, 'Shift', 'S']], 'Check the package without downloading'],
+        [[['?']], 'Show this list'],
+      ]],
+    ];
+  }
+
+  showShortcuts() { showShortcuts(this.shortcutGroups()); }
+
+  onKey(e) {
+    if (!this.pkg || !this.outline || !this.outline.isConnected || shortcutsBlocked(this.root) || e.defaultPrevented) return;
+    const k = e.key;
+    if (primary(e) && k.toLowerCase() === 's') {
+      e.preventDefault();
+      if (e.shiftKey) this.check(); else this.download();
+      return;
+    }
+    if (altOnly(e) && !e.shiftKey) {
+      if (k === 'ArrowDown' || k === 'ArrowUp') { e.preventDefault(); this.stepItem(k === 'ArrowDown' ? 1 : -1); return; }
+      const digit = /^Digit([1-4])$/.exec(e.code);
+      if (digit && this.showTab) { e.preventDefault(); this.showTab(TABS[Number(digit[1]) - 1][0]); return; }
+      if (e.code === 'KeyC') { e.preventDefault(); this.showChanges(); return; }
+    }
+    if (isTyping(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (k === '/') { e.preventDefault(); this.search.focus(); this.search.select(); }
+    else if (k === '?') { e.preventDefault(); this.showShortcuts(); }
   }
 }

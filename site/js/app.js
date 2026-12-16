@@ -24,9 +24,15 @@ function show(name) {
 for (const b of document.querySelectorAll('[data-view]')) b.addEventListener('click', () => show(b.dataset.view));
 show(['edit', 'compare', 'help'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'edit');
 
+// Edits are saved in the browser as they happen (autosave.js). Write anything
+// still pending when the page is hidden, and only warn on leaving when the
+// edits are not safely stored yet. Compare decisions are not saved.
 window.addEventListener('beforeunload', (e) => {
-  if (editor.hasUnsavedChanges() || compare.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; }
+  editor.saveNow();
+  if (editor.unloadRisk() || compare.hasUnsavedChanges()) { e.preventDefault(); e.returnValue = ''; }
 });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') editor.saveNow(); });
+window.addEventListener('pagehide', () => editor.saveNow());
 
 // Keep the browser from opening files dropped outside a drop zone.
 window.addEventListener('dragover', (e) => e.preventDefault());

@@ -124,3 +124,53 @@ export function relatedBlocks(state, path) {
   }
   return out;
 }
+
+// Course structure differences (modules and module items) between two
+// courses, in plain words, each tied to the change blocks in
+// imsmanifest.xml / course_settings/*.xml that carry it.
+// Returns [{ kind, text, blocks: [{ path, id }] }]. A change whose blocks
+// cannot be identified gets blocks: [] (shown for information only).
+export function structureChanges(courseA, courseB, entries) {
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const files = entries.filter((e) => e.status === 'modified' && e.text && (e.path === 'imsmanifest.xml' || e.path.startsWith('course_settings/')));
+  const segs = [];
+  for (const e of files) for (const s of e.ld.segments) if (s.type === 'change') segs.push({ path: e.path, id: s.id, del: s.del.join(''), ins: s.ins.join('') });
+  const find = (pred) => segs.filter(pred).map(({ path, id }) => ({ path, id }));
+  const renamed = (a, b) => find((s) => s.del.includes(`>${esc(a)}<`) && s.ins.includes(`>${esc(b)}<`));
+  const mentions = (id, side) => find((s) => s[side].includes(`"${id}"`));
+
+  const flatten = (course) => {
+    const mods = new Map(), items = new Map();
+    const walk = (nodes, mod) => { for (const n of nodes) { if (n.id) items.set(n.id, { node: n, mod }); walk(n.children, mod); } };
+    for (const m of course.modules) { if (m.id) mods.set(m.id, m); walk(m.children, m); }
+    return { mods, items };
+  };
+  const A = flatten(courseA), B = flatten(courseB);
+  const name = (n) => `“${n.title || 'Untitled'}”`;
+  const out = [];
+
+  for (const [id, mb] of B.mods) {
+    const ma = A.mods.get(id);
+    if (!ma) out.push({ kind: 'module-added', text: `Module added: ${name(mb)}`, blocks: mentions(id, 'ins') });
+    else if (ma.title !== mb.title) out.push({ kind: 'module-renamed', text: `Module renamed: ${name(ma)} → ${name(mb)}`, blocks: renamed(ma.title, mb.title) });
+  }
+  for (const [id, ma] of A.mods) if (!B.mods.has(id)) out.push({ kind: 'module-removed', text: `Module removed: ${name(ma)}`, blocks: mentions(id, 'del') });
+
+  const orderA = [...A.mods.keys()].filter((id) => B.mods.has(id));
+  const orderB = [...B.mods.keys()].filter((id) => A.mods.has(id));
+  if (orderA.join() !== orderB.join()) out.push({ kind: 'module-order', text: 'Module order changed', blocks: [] });
+
+  for (const [id, ib] of B.items) {
+    const ia = A.items.get(id);
+    if (!ia) { out.push({ kind: 'item-added', text: `Item added to ${name(ib.mod)}: ${name(ib.node)}`, blocks: mentions(id, 'ins') }); continue; }
+    if (ia.mod.id !== ib.mod.id) out.push({ kind: 'item-moved', text: `Item ${name(ib.node)} moved from ${name(ia.mod)} to ${name(ib.mod)}`, blocks: [...mentions(id, 'del'), ...mentions(id, 'ins')] });
+    if (ia.node.title !== ib.node.title) out.push({ kind: 'item-renamed', text: `Module item renamed in ${name(ib.mod)}: ${name(ia.node)} → ${name(ib.node)}`, blocks: renamed(ia.node.title, ib.node.title) });
+  }
+  for (const [id, ia] of A.items) if (!B.items.has(id)) out.push({ kind: 'item-removed', text: `Item removed from ${name(ia.mod)}: ${name(ia.node)}`, blocks: mentions(id, 'del') });
+
+  for (const c of out) {
+    const seen = new Set();
+    c.blocks = c.blocks.filter((b) => { const k = b.path + '#' + b.id; if (seen.has(k)) return false; seen.add(k); return true; });
+  }
+  return out;
+}

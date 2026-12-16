@@ -37,8 +37,9 @@ function changeBody(seg) {
 }
 
 // Renders a lineDiff. If `decision` is given ({get(id), set(id, value)}),
-// each change block gets Accept / Reject controls.
-export function renderDiff(ld, { decision, onDecide } = {}) {
+// each change block gets Accept / Reject controls; onDecide(id, value) runs after a click
+// (value is undefined when a decision was cleared).
+export function renderDiff(ld, { decision, onDecide, notes } = {}) {
   const root = h('div', { class: 'diff' });
   if (!ld.changeCount) { root.append(h('p', { class: 'muted' }, 'No differences.')); return root; }
   const segs = ld.segments;
@@ -69,10 +70,11 @@ export function renderDiff(ld, { decision, onDecide } = {}) {
         block.classList.add('st-' + (state === true ? 'accepted' : state === false ? 'rejected' : 'pending'));
         const mk = (label, value, cls) => h('button', {
           type: 'button', class: 'btn btn-sm ' + cls, 'aria-pressed': String(state === value),
-          onclick: () => { decision.set(s.id, decision.get(s.id) === value ? undefined : value); onDecide && onDecide(); },
+          onclick: () => { const v = decision.get(s.id) === value ? undefined : value; decision.set(s.id, v); onDecide && onDecide(s.id, v); },
         }, label);
         block.append(h('div', { class: 'dchange-bar' },
           h('span', { class: 'dchange-label' }, `Change ${s.id + 1} of ${ld.changeCount}`),
+          notes && notes.get(s.id) ? h('span', { class: 'dchange-note' }, notes.get(s.id).join(' · ')) : null,
           h('span', { class: 'dchange-state' }, state === true ? 'Accepted' : state === false ? 'Rejected' : 'Not decided'),
           mk('Accept', true, 'btn-accept'), mk('Reject', false, 'btn-reject')));
       }
@@ -163,7 +165,7 @@ export function pickLink(course, current = '') {
   });
 }
 
-export function confirmDialog(title, message, okLabel = 'OK') {
+export function confirmDialog(title, message, okLabel = 'OK', cancelLabel = 'Cancel') {
   const dlg = document.getElementById('dialog');
   const body = clear(document.getElementById('dialog-body'));
   body.append(h('h2', {}, title), h('p', {}, message));
@@ -171,7 +173,7 @@ export function confirmDialog(title, message, okLabel = 'OK') {
   return new Promise((resolve) => {
     let done = false;
     const close = (v) => { if (done) return; done = true; dlg.close(); resolve(v); };
-    actions.append(h('button', { type: 'button', class: 'btn', onclick: () => close(false) }, 'Cancel'),
+    actions.append(h('button', { type: 'button', class: 'btn', onclick: () => close(false) }, cancelLabel),
       h('button', { type: 'button', class: 'btn btn-primary', onclick: () => close(true) }, okLabel));
     dlg.onclose = () => close(false);
     dlg.showModal();

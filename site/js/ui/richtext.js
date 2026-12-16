@@ -58,8 +58,9 @@ const BUTTONS = [
 ];
 
 export class VisualEditor {
-  constructor(container, { pkg, onChange, pickLink }) {
+  constructor(container, { pkg, onChange, pickLink, onKey }) {
     this.pkg = pkg;
+    this.onKey = onKey; // app shortcuts: keys typed in the iframe do not reach the page
     this.onChange = onChange;
     this.pickLink = pickLink;
     this.original = '';
@@ -100,7 +101,8 @@ export class VisualEditor {
     });
     doc.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); });
     doc.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); this.exec({ cmd: 'link' }); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); this.exec({ cmd: 'link' }); return; }
+      if (this.onKey) this.onKey(e);
     });
   }
 

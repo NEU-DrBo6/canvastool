@@ -323,6 +323,7 @@ export function describePath(course, path) {
     }
   }
   if (path === 'imsmanifest.xml') return 'Package manifest';
+  if (path === 'course_settings/module_meta.xml') return 'Modules: names, order and items';
   if (path.startsWith('course_settings/')) return 'Course settings: ' + path.slice(16);
   return path;
 }
