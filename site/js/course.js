@@ -86,6 +86,28 @@ function xmlTextField(id, label, type, path, tag, extra = {}) {
   };
 }
 
+// Due date or to-do date of an item: { at, label } or null. `at` is the raw
+// Canvas value, see parseCanvasDate. Assignments, quizzes and graded
+// discussions have <due_at> (graded discussions inside <assignment>); pages
+// and ungraded discussions can have a to-do date instead.
+function findDue(xml) {
+  if (!xml) return null;
+  const due = /<due_at>\s*([^<\s][^<]*?)\s*<\/due_at>/.exec(xml);
+  if (due) return { at: due[1], label: 'Due' };
+  const todo = /<todo_date>\s*([^<\s][^<]*?)\s*<\/todo_date>/.exec(xml);
+  return todo ? { at: todo[1], label: 'To do' } : null;
+}
+
+// Canvas writes assignment dates as local wall-clock time ("2026-09-17T17:30:00")
+// and page to-do dates in UTC ("2026-09-17 22:00:00 UTC"). Returns a Date or null.
+export function parseCanvasDate(s) {
+  if (!s) return null;
+  const v = s.trim();
+  const utc = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2})?)\s*(?:UTC|Z)$/i.exec(v);
+  const d = utc ? new Date(`${utc[1]}T${utc[2]}Z`) : new Date(v.replace(' ', 'T'));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 // Canvas stores assignment dates as local wall-clock time "YYYY-MM-DDTHH:MM:SS".
 function dateField(id, label, path, tag, alsoAllDayDate = false) {
   return {
@@ -193,6 +215,7 @@ export async function buildCourse(pkg) {
         add({
           kind: 'page', resourceId: r.id, title: getHtmlTitle(html) || path, paths: [path],
           identifier: getHtmlMeta(html, 'identifier'),
+          due: (() => { const t = getHtmlMeta(html, 'todo_date'); return t ? { at: t, label: 'To do' } : null; })(),
           state: getHtmlMeta(html, 'workflow_state'),
           fields: [htmlTitleField(path)],
           body: hasHtmlBody(html) ? htmlBody(path) : null,
@@ -221,7 +244,7 @@ export async function buildCourse(pkg) {
         if (hasXmlChild(xml, 'unlock_at')) fields.push(dateField('unlock', 'Available from', settings, 'unlock_at'));
         if (hasXmlChild(xml, 'lock_at')) fields.push(dateField('lock', 'Until', settings, 'lock_at'));
         add({
-          kind: 'assignment', resourceId: r.id, title: getXmlChildText(xml, 'title') || r.id,
+          kind: 'assignment', resourceId: r.id, title: getXmlChildText(xml, 'title') || r.id, due: findDue(xml),
           paths: [htmlPath, settings], state: await safe(async () => getXmlChildText(xml, 'workflow_state')),
           fields, body: htmlPath ? htmlBody(htmlPath) : null,
           note: htmlPath ? null : 'This assignment has no description file in the export.',
@@ -246,7 +269,7 @@ export async function buildCourse(pkg) {
           paths: [topicPath, metaPath].filter(Boolean),
         };
         add({
-          kind: isAnn ? 'announcement' : 'discussion', resourceId: r.id,
+          kind: isAnn ? 'announcement' : 'discussion', resourceId: r.id, due: isAnn ? null : findDue(metaXml),
           title: getXmlChildText(topicXml, 'title') || r.id, paths: [topicPath, metaPath],
           fields: [titleField], body: hasXmlChild(topicXml, 'text') ? xmlHtmlBody(topicPath, 'text') : null,
         });
@@ -256,7 +279,7 @@ export async function buildCourse(pkg) {
         const metaXml = metaPath && pkg.has(metaPath) ? await pkg.readText(metaPath) : null;
         const paths = [...r.files, ...(metaRes ? metaRes.files : [])];
         add({
-          kind: 'quiz', resourceId: r.id,
+          kind: 'quiz', resourceId: r.id, due: findDue(metaXml),
           title: (metaXml && getXmlChildText(metaXml, 'title')) || r.id, paths,
           fields: [],
           body: metaXml && hasXmlChild(metaXml, 'description') ? xmlHtmlBody(metaPath, 'description') : null,

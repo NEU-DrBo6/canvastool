@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { CanvasPackage } from '../site/js/package.js';
-import { buildCourse } from '../site/js/course.js';
+import { buildCourse, parseCanvasDate } from '../site/js/course.js';
 import { validateAgainstOriginal } from '../site/js/validate.js';
 import { comparePackages, MergeState, structureChanges } from '../site/js/compare.js';
 
@@ -258,6 +258,21 @@ test('compare: a module rename is listed as a structure change tied to both file
   for (const b of changes[0].blocks) st.set(b.path, b.id, true);
   const merged = await st.build('m.imscc');
   assert.equal((await buildCourse(merged)).modules[0].edit.title, 'Week One & more');
+});
+
+test('due dates: assignments use due_at, pages their to-do date', async () => {
+  const z = await JSZip.loadAsync(await makeSample());
+  z.file('wiki_content/welcome.html', PAGE.replace('<head>', '<head>\n<meta name="todo_date" content="2026-09-17 22:00:00 UTC"/>'));
+  const pkg = await CanvasPackage.load(await z.generateAsync({ type: 'uint8array' }), 's.imscc');
+  const course = await buildCourse(pkg);
+  assert.deepEqual(course.items.find((i) => i.kind === 'assignment').due, { at: '2026-09-30T17:30:00', label: 'Due' });
+  assert.deepEqual(course.items.find((i) => i.kind === 'page').due, { at: '2026-09-17 22:00:00 UTC', label: 'To do' });
+
+  assert.equal(parseCanvasDate('2026-09-17 22:00:00 UTC').toISOString(), '2026-09-17T22:00:00.000Z');
+  const local = parseCanvasDate('2026-09-30T17:30:00');
+  assert.deepEqual([local.getFullYear(), local.getMonth(), local.getDate(), local.getHours(), local.getMinutes()], [2026, 8, 30, 17, 30]);
+  assert.equal(parseCanvasDate(''), null);
+  assert.equal(parseCanvasDate('not a date'), null);
 });
 
 // Optional: run against a real export in Sample/ (not committed).

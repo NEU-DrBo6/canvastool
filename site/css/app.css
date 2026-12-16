@@ -226,6 +226,11 @@ details summary { cursor: pointer; }
 .link-opt:hover { background: #f0f3f6; }
 #dialog-body .input + .input, #dialog-body p + .input { margin-top: 6px; }
 
+/* due date badges in the navigation */
+.due-badge { flex: none; font-size: 11px; font-weight: 600; line-height: 1; padding: 3px 6px; border-radius: 999px; background: #e8f0fb; color: #1d4f8a; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.due-badge.due-todo { background: #eef1f4; color: #3b4753; }
+.due-badge.due-past { opacity: .6; }
+
 /* keyboard shortcuts */
 kbd { font-family: var(--mono); font-size: 11px; line-height: 1; padding: 2px 5px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; background: #f7f8fa; color: var(--ink); white-space: nowrap; }
 .keys { white-space: nowrap; color: var(--muted); font-size: 11px; }

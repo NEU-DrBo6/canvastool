@@ -2,7 +2,7 @@
 
 import { h, clear, debounce, withBusy, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { CanvasPackage } from '../package.js';
-import { buildCourse, KIND_LABELS, KIND_ORDER, describePath } from '../course.js';
+import { buildCourse, KIND_LABELS, KIND_ORDER, describePath, parseCanvasDate } from '../course.js';
 import { validateAgainstOriginal } from '../validate.js';
 import { lineDiff } from '../diff.js';
 import { formatBytes, isTextPath, parseXml, descendantsByName } from '../util.js';
@@ -234,6 +234,7 @@ export class EditorView {
       type: 'button', class: 'ol-item' + (this.current === it ? ' active' : ''), style: `--depth:${depth}`,
       dataset: { key: it.key }, onclick: () => this.openItem(it),
     }, h('span', { class: 'kind-dot kind-' + it.kind, title: KIND_LABELS[it.kind] }), h('span', { class: 'ol-label' }, label || it.title),
+    dueBadge(it.due),
     h('span', { class: 'mod-dot', title: 'Edited', hidden: !this.itemModified(it) }));
   }
 
@@ -366,6 +367,7 @@ export class EditorView {
           err.hidden = true;
           try { await f.set(this.pkg, f.type === 'number' ? v.trim() : v); } catch (e) { err.textContent = 'Could not save: ' + (e.message || e); err.hidden = false; return; }
           if (f.id === 'title') { it.title = v; titleEl.textContent = v; this.renderOutline(); }
+          if (f.id === 'due') { it.due = v ? { at: v, label: 'Due' } : null; this.renderOutline(); }
         }, 400);
         input.addEventListener('input', () => { this.pending = save; save(); });
         input.addEventListener('blur', () => { if (this.pending === save) this.flush(); });
@@ -600,4 +602,15 @@ export class EditorView {
     if (k === '/') { e.preventDefault(); this.search.focus(); this.search.select(); }
     else if (k === '?') { e.preventDefault(); this.showShortcuts(); }
   }
+}
+
+// Due date (or to-do date) badge for a navigation row: "Sep 17", with the year
+// when it is not this year. Past dates are muted.
+function dueBadge(due) {
+  const d = due && parseCanvasDate(due.at);
+  if (!d) return null;
+  const now = new Date();
+  const short = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
+  const long = d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+  return h('span', { class: 'due-badge' + (due.label === 'To do' ? ' due-todo' : '') + (d < now ? ' due-past' : ''), title: `${due.label === 'To do' ? 'To-do date' : 'Due'}: ${long}` }, short);
 }
