@@ -16,11 +16,13 @@ Everything runs in the browser. Course files are never uploaded, and there is no
 
 ## Development
 
-No build step. Serve `site/` with any static server, for example:
+No build step. Run the local server and open http://localhost:8080:
 
 ```sh
-npx serve site
+npm run dev
 ```
+
+(Set `PORT` to use another port. Any static server pointed at `site/` works too.)
 
 Tests (Node 22+):
 

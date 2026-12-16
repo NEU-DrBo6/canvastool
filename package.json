@@ -4,6 +4,7 @@
   "type": "module",
   "description": "Static browser tool to review, edit and compare Canvas course exports (.imscc).",
   "scripts": {
+    "dev": "node scripts/serve.js",
     "test": "node --test \"test/**/*.test.js\"",
     "vendor": "node scripts/vendor.js"
   },
