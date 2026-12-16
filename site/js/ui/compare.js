@@ -1,6 +1,6 @@
 // "Compare & Merge" view.
 
-import { h, clear, withBusy, toast, downloadBlob, dropZone } from './dom.js';
+import { h, clear, withBusy, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { CanvasPackage } from '../package.js';
 import { buildCourse, describePath } from '../course.js';
 import { comparePackages, MergeState, relatedBlocks } from '../compare.js';
@@ -103,7 +103,7 @@ export class CompareView {
     filter.addEventListener('change', () => { this.filter = filter.value; this.renderList(); });
     this.list = h('nav', { class: 'outline' });
     this.pane = h('section', { class: 'pane' });
-    this.root.append(bar, h('div', { class: 'ws-main' }, h('aside', { class: 'sidebar' }, filter, this.list), this.pane));
+    this.root.append(bar, splitLayout(h('aside', { class: 'sidebar' }, filter, this.list), this.pane));
     this.renderList();
     this.refreshTotals();
     if (this.state.entries.length) this.openEntry(this.state.entries[0]);

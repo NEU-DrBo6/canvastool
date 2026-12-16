@@ -1,6 +1,6 @@
 // "Review & Edit" view.
 
-import { h, clear, debounce, withBusy, toast, downloadBlob, dropZone } from './dom.js';
+import { h, clear, debounce, withBusy, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { CanvasPackage } from '../package.js';
 import { buildCourse, KIND_LABELS, KIND_ORDER, describePath } from '../course.js';
 import { validateAgainstOriginal } from '../validate.js';
@@ -76,16 +76,19 @@ export class EditorView {
 
     this.search = h('input', { type: 'search', class: 'input', placeholder: 'Filter by title…', 'aria-label': 'Filter content' });
     this.search.addEventListener('input', () => this.renderOutline());
-    const seg = h('div', { class: 'seg', role: 'tablist' },
-      ['modules', 'all'].map((m) => h('button', {
+    const modes = [['modules', 'Modules'], ['assignments', 'Assignments'], ['files', 'Files'], ['all', 'All content']];
+    const seg = h('div', { class: 'seg seg-fill', role: 'tablist', 'aria-label': 'Browse by' },
+      modes.map(([m, label]) => h('button', {
         type: 'button', role: 'tab', class: 'seg-btn', 'aria-selected': String(this.outlineMode === m),
         onclick: () => { this.outlineMode = m; seg.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.m === m))); this.renderOutline(); },
         dataset: { m },
-      }, m === 'modules' ? 'Modules' : 'All content')));
+      }, label)));
+    // The syllabus sits above the tabs so it is one click away from every view.
+    const syl = this.course.items.find((i) => i.kind === 'syllabus');
+    this.pinned = h('nav', { class: 'outline-pinned', 'aria-label': 'Syllabus', hidden: !syl }, syl ? this.outlineEntry(syl) : null);
     this.outline = h('nav', { class: 'outline', 'aria-label': 'Course content' });
     this.pane = h('section', { class: 'pane' });
-    this.root.append(bar, h('div', { class: 'ws-main' },
-      h('aside', { class: 'sidebar' }, seg, this.search, this.outline), this.pane));
+    this.root.append(bar, splitLayout(h('aside', { class: 'sidebar' }, this.pinned, seg, this.search, this.outline), this.pane));
     this.renderOutline();
     this.refreshMarkers();
   }
@@ -110,10 +113,11 @@ export class EditorView {
   renderOutline() {
     const q = (this.search.value || '').trim().toLowerCase();
     const match = (t) => !q || (t || '').toLowerCase().includes(q);
+    const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true });
+    const ofKind = (kind) => this.course.items.filter((i) => i.kind === kind && match(i.title)).sort(byTitle);
+    const empty = (text) => this.outline.append(h('p', { class: 'muted small pad' }, text));
     clear(this.outline);
     if (this.outlineMode === 'modules') {
-      const syl = this.course.items.find((i) => i.kind === 'syllabus');
-      if (syl && match('syllabus')) this.outline.append(this.outlineEntry(syl));
       for (const mod of this.course.modules) {
         const rows = [];
         const walk = (nodes, depth) => {
@@ -128,10 +132,32 @@ export class EditorView {
         const det = h('details', { class: 'ol-module', open: true }, h('summary', {}, mod.title || 'Module'), rows);
         this.outline.append(det);
       }
-      if (!this.course.modules.length) this.outline.append(h('p', { class: 'muted small pad' }, 'This export has no modules. Use “All content”.'));
+      if (!this.course.modules.length) empty('This export has no modules. Use “All content”.');
+    } else if (this.outlineMode === 'assignments') {
+      const its = ofKind('assignment');
+      this.outline.append(...its.map((i) => this.outlineEntry(i)));
+      if (!its.length) empty(q ? 'No assignments match.' : 'This export has no assignments.');
+    } else if (this.outlineMode === 'files') {
+      // Group by folder, with the folder path as the heading and the file name as the label.
+      const folders = new Map();
+      for (const it of this.course.items) {
+        if (it.kind !== 'file' || !match(it.title)) continue;
+        const cut = it.title.lastIndexOf('/');
+        const dir = cut < 0 ? '' : it.title.slice(0, cut);
+        if (!folders.has(dir)) folders.set(dir, []);
+        folders.get(dir).push([it, it.title.slice(cut + 1)]);
+      }
+      const dirs = [...folders.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+      for (const dir of dirs) {
+        const rows = folders.get(dir).sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+        this.outline.append(h('details', { class: 'ol-module', open: true },
+          h('summary', {}, `${dir || 'Course files'} (${rows.length})`), rows.map(([it, name]) => this.outlineEntry(it, name))));
+      }
+      if (!dirs.length) empty(q ? 'No files match.' : 'This export has no files.');
     } else {
       for (const kind of KIND_ORDER) {
-        const its = this.course.items.filter((i) => i.kind === kind && match(i.title)).sort((a, b) => a.title.localeCompare(b.title));
+        if (kind === 'syllabus') continue;
+        const its = ofKind(kind);
         if (!its.length) continue;
         this.outline.append(h('details', { class: 'ol-module', open: kind !== 'file' && kind !== 'lti' },
           h('summary', {}, `${KIND_LABELS[kind]} (${its.length})`), its.map((i) => this.outlineEntry(i))));
@@ -144,7 +170,7 @@ export class EditorView {
     const n = this.pkg.changedPaths().length;
     this.changeChip.textContent = n ? `${n} changed file${n === 1 ? '' : 's'}` : 'No changes';
     this.changeChip.classList.toggle('chip-active', n > 0);
-    for (const el of this.outline.querySelectorAll('.ol-item')) {
+    for (const el of this.root.querySelectorAll('.sidebar .ol-item')) {
       const it = this.course.items.find((i) => i.key === el.dataset.key);
       if (it) el.querySelector('.mod-dot').hidden = !this.itemModified(it);
     }
@@ -159,7 +185,7 @@ export class EditorView {
   async openItem(it) {
     await this.flush();
     this.current = it;
-    for (const el of this.outline.querySelectorAll('.ol-item')) el.classList.toggle('active', el.dataset.key === it.key);
+    for (const el of this.root.querySelectorAll('.sidebar .ol-item')) el.classList.toggle('active', el.dataset.key === it.key);
     clear(this.pane);
     this.pane.scrollTop = 0;
 
@@ -328,7 +354,7 @@ export class EditorView {
     await this.flush();
     this.current = null;
     this.itemHeader = null;
-    for (const el of this.outline.querySelectorAll('.ol-item')) el.classList.remove('active');
+    for (const el of this.root.querySelectorAll('.sidebar .ol-item')) el.classList.remove('active');
     clear(this.pane);
     const changed = this.pkg.changedPaths();
     this.pane.append(h('header', { class: 'item-head' }, h('h2', { class: 'item-title' }, 'All changes'),

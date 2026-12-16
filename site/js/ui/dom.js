@@ -83,3 +83,60 @@ export function dropZone({ title, hint, onFile, accept = '.imscc,.zip' }) {
   });
   return zone;
 }
+
+// Lays out a sidebar + pane in a .ws-main grid with a draggable divider.
+// The width is shared by all views and remembered between visits.
+const SIDEBAR_KEY = 'canvastool.sidebarWidth';
+const SIDEBAR_MIN = 200;
+const PANE_MIN = 320;
+
+function readSidebarWidth() {
+  const v = Number(localStorage.getItem(SIDEBAR_KEY));
+  return Number.isFinite(v) && v >= SIDEBAR_MIN ? v : 320;
+}
+
+export function splitLayout(sidebar, pane) {
+  const main = h('div', { class: 'ws-main' });
+  const handle = h('div', {
+    class: 'ws-resizer', role: 'separator', tabindex: '0', 'aria-orientation': 'vertical',
+    'aria-label': 'Resize navigation', title: 'Drag to resize',
+  });
+  const apply = (w, save) => {
+    const max = Math.max(SIDEBAR_MIN, (main.clientWidth || window.innerWidth) - PANE_MIN);
+    w = Math.round(Math.min(max, Math.max(SIDEBAR_MIN, w)));
+    main.style.setProperty('--sidebar-w', w + 'px');
+    handle.setAttribute('aria-valuenow', String(w));
+    if (save) try { localStorage.setItem(SIDEBAR_KEY, String(w)); } catch { /* private mode */ }
+    return w;
+  };
+  apply(readSidebarWidth(), false);
+
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    const left = main.getBoundingClientRect().left;
+    document.body.classList.add('resizing');
+    const move = (ev) => apply(ev.clientX - left, false);
+    const up = (ev) => {
+      apply(ev.clientX - left, true);
+      document.body.classList.remove('resizing');
+      handle.removeEventListener('pointermove', move);
+      handle.removeEventListener('pointerup', up);
+      handle.removeEventListener('pointercancel', up);
+    };
+    handle.addEventListener('pointermove', move);
+    handle.addEventListener('pointerup', up);
+    handle.addEventListener('pointercancel', up);
+  });
+  handle.addEventListener('dblclick', () => apply(320, true));
+  handle.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 60 : 20;
+    const cur = sidebar.getBoundingClientRect().width;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); apply(cur - step, true); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); apply(cur + step, true); }
+  });
+
+  main.append(sidebar, handle, pane);
+  return main;
+}

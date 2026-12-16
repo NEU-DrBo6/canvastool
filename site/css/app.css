@@ -92,9 +92,16 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .ws-title { flex: 1; min-width: 200px; overflow: hidden; }
 .ws-course { font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws-file { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ws-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px 1fr; }
-.sidebar { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 10px; padding: 12px; min-height: 0; }
+.ws-main { flex: 1; min-height: 0; display: grid; grid-template-columns: var(--sidebar-w, 320px) 6px 1fr; }
+.sidebar { background: var(--panel); display: flex; flex-direction: column; gap: 10px; padding: 12px; min-height: 0; min-width: 0; }
 .sidebar .seg { margin: 0; align-self: flex-start; }
+.sidebar .seg-fill { align-self: stretch; display: flex; }
+.seg-fill .seg-btn { flex: 1 1 auto; padding: 5px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ws-resizer { cursor: col-resize; background: var(--panel); border-left: 1px solid var(--line); touch-action: none; transition: background .15s; }
+.ws-resizer:hover, .ws-resizer:focus-visible, body.resizing .ws-resizer { background: color-mix(in srgb, var(--accent) 25%, white); border-left-color: var(--accent); outline: none; }
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing iframe { pointer-events: none; }
+.outline-pinned { margin: -4px -6px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .outline { overflow: auto; flex: 1; margin: 0 -12px; padding: 0 6px; }
 .ol-module { margin: 2px 0 8px; }
 .ol-module > summary { font-weight: 650; font-size: 13px; padding: 6px 8px; cursor: pointer; color: #3b4753; list-style-position: inside; }
@@ -229,7 +236,8 @@ details summary { cursor: pointer; }
 @media (max-width: 900px) {
   .start, .slots { grid-template-columns: 1fr; }
   .ws-main { grid-template-columns: 1fr; grid-template-rows: 40vh 1fr; }
-  .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
+  .sidebar { border-bottom: 1px solid var(--line); }
+  .ws-resizer { display: none; }
   .sbs { grid-template-columns: 1fr; }
   .privacy { display: none; }
 }
