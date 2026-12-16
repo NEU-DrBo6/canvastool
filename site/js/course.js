@@ -4,7 +4,7 @@
 
 import { parseXml, childrenByName, firstChildByName, descendantsByName, decodeEntities } from './util.js';
 import {
-  getHtmlBody, setHtmlBody, getHtmlTitle, setHtmlTitle, hasHtmlBody, getHtmlMeta,
+  getHtmlBody, setHtmlBody, getHtmlTitle, setHtmlTitle, hasHtmlBody, getHtmlMeta, setHtmlMeta,
   getXmlChildText, setXmlChildText, hasXmlChild, getXmlChildAttr, setXmlChildAttr,
   getElementChildText, setElementChildText,
 } from './splice.js';
@@ -205,7 +205,7 @@ const MODULE_META = 'course_settings/module_meta.xml';
 const FILES_META = 'course_settings/files_meta.xml';
 
 // identifier -> workflow_state of every module and module item.
-function workflowStates(xml) {
+export function workflowStates(xml) {
   const out = new Map();
   const { doc } = parseXml(xml);
   if (!doc) return out;
@@ -279,6 +279,100 @@ async function moduleEditor(pkg, mod, kind = 'module') {
       : `Renaming changes the ${cfg.noun}’s text in ${hasMeta ? 'imsmanifest.xml and course_settings/module_meta.xml' : 'imsmanifest.xml'}. ${cfg.scope}`,
   };
   return it;
+}
+
+/* ---- published state ---- */
+
+// Canvas stores whether something is published in its own file, and again on
+// every module entry that points to it (and, for graded quizzes and
+// discussions, on the nested <assignment>). The words differ per place. The
+// switch reads and writes all of these "parts" together, and is only offered
+// when every part already holds a known value: nothing is ever added.
+const WORDS = {
+  active: ['active', 'unpublished'],          // pages, discussions, modules, module entries
+  assignment: ['published', 'unpublished'],   // assignment_settings.xml and nested <assignment>
+  available: ['true', 'false'],               // quizzes
+};
+
+function stateOf(raw, words) {
+  return raw === words[0] ? true : raw === words[1] ? false : null;
+}
+
+const htmlMetaPart = (path) => ({
+  path, words: WORDS.active,
+  read: (x) => getHtmlMeta(x, 'workflow_state'),
+  write: (x, v) => setHtmlMeta(x, 'workflow_state', v),
+});
+const rootChildPart = (path, tag, words) => ({
+  path, words,
+  read: (x) => getXmlChildText(x, tag),
+  write: (x, v) => setXmlChildText(x, tag, v),
+});
+const elementPart = (path, el, id, words) => ({
+  path, words,
+  read: (x) => getElementChildText(x, el, id, 'workflow_state'),
+  write: (x, v) => setElementChildText(x, el, id, 'workflow_state', v),
+});
+
+// The nested <assignment identifier="…"> of a graded quiz or discussion, if any.
+function nestedAssignmentPart(path, xml) {
+  const m = xml && /<assignment\s+identifier="([^"]+)"/.exec(xml);
+  return m ? elementPart(path, 'assignment', m[1], WORDS.assignment) : null;
+}
+
+// ref -> identifiers of the module entries (<item>) pointing to it.
+function moduleEntries(xml) {
+  const out = new Map();
+  const { doc } = parseXml(xml);
+  if (!doc) return out;
+  for (const el of descendantsByName(doc.documentElement, 'item')) {
+    const ref = firstChildByName(el, 'identifierref');
+    const id = el.getAttribute('identifier');
+    if (!ref || !id) continue;
+    const r = ref.textContent.trim();
+    if (!out.has(r)) out.set(r, []);
+    out.get(r).push(id);
+  }
+  return out;
+}
+
+// { paths, original, current, get, set } or null when there is nothing to
+// switch, or a part holds a value we do not know (then it stays read-only).
+async function publishSwitch(pkg, parts) {
+  parts = parts.filter((x) => x && pkg.has(x.path));
+  if (!parts.length) return null;
+  const read = async (text) => {
+    const out = [];
+    for (const part of parts) {
+      const t = await text(part.path);
+      let raw = null;
+      try { raw = t === null ? null : part.read(t); } catch { raw = null; }
+      out.push(stateOf(raw, part.words));
+    }
+    return out;
+  };
+  const now = await read((p) => pkg.readText(p));
+  if (now.some((v) => v === null)) return null;
+  const orig = await read(async (p) => (await pkg.readOriginalText(p)) ?? (await pkg.readText(p)));
+  const sw = {
+    paths: [...new Set(parts.map((x) => x.path))],
+    original: orig[0] === null ? now[0] : orig[0],
+    current: now[0],
+    // True when the parts disagree (shown as a warning; setting fixes it).
+    mixed: now.some((v) => v !== now[0]),
+    async set(p, published) {
+      // Work out every file before writing any, so a failure changes nothing.
+      const texts = new Map();
+      for (const part of parts) {
+        const t = texts.has(part.path) ? texts.get(part.path) : await p.readText(part.path);
+        texts.set(part.path, part.write(t, part.words[published ? 0 : 1]));
+      }
+      for (const [path, t] of texts) await p.setText(path, t);
+      sw.current = published;
+      sw.mixed = false;
+    },
+  };
+  return sw;
 }
 
 /* ---- course model ---- */
@@ -378,7 +472,7 @@ export async function buildCourse(pkg) {
         const metaXml = metaPath && pkg.has(metaPath) ? await pkg.readText(metaPath) : null;
         const paths = [...r.files, ...(metaRes ? metaRes.files : [])];
         add({
-          kind: 'quiz', resourceId: r.id, due: findDue(metaXml),
+          kind: 'quiz', resourceId: r.id, due: findDue(metaXml), metaPath,
           unpublished: metaXml ? await safe(async () => getXmlChildText(metaXml, 'available') === 'false', false) : false,
           title: (metaXml && getXmlChildText(metaXml, 'title')) || r.id, paths,
           fields: [],
@@ -446,6 +540,48 @@ export async function buildCourse(pkg) {
     walkSubs(mod.children);
   }
   for (const n of subheaders) n.edit = await safe(() => moduleEditor(pkg, n, 'subheader'), null);
+
+  // Publish switches: the item's own file plus every module entry pointing to it.
+  const entries = pkg.has(MODULE_META) ? await safe(async () => moduleEntries(await pkg.readText(MODULE_META)), new Map()) : new Map();
+  // A module entry in module_meta.xml points to its content by <identifierref>
+  // (pages, assignments, quizzes), or shares its identifier with the manifest's
+  // module item that does (web links and external tools). Collect both.
+  const metaIds = pkg.has(MODULE_META) ? await safe(async () => workflowStates(await pkg.readText(MODULE_META)), new Map()) : new Map();
+  const byManifest = new Map();
+  const walkRefs = (nodes) => {
+    for (const n of nodes) {
+      if (n.ref && n.id && metaIds.has(n.id)) { if (!byManifest.has(n.ref)) byManifest.set(n.ref, []); byManifest.get(n.ref).push(n.id); }
+      walkRefs(n.children);
+    }
+  };
+  walkRefs(manifest.modules);
+  const entryIds = (ref) => [...new Set([...(entries.get(ref) || []), ...(byManifest.get(ref) || [])])];
+  const entryParts = (ref) => entryIds(ref).map((id) => elementPart(MODULE_META, 'item', id, WORDS.active));
+  for (const it of items) {
+    const own = await safe(async () => {
+      if (it.kind === 'page') return [htmlMetaPart(it.paths[0])];
+      if (it.kind === 'assignment') return [rootChildPart(it.gradedIn, 'workflow_state', WORDS.assignment)];
+      if (it.kind === 'discussion' && it.gradedIn) {
+        return [rootChildPart(it.gradedIn, 'workflow_state', WORDS.active), nestedAssignmentPart(it.gradedIn, await pkg.readText(it.gradedIn))];
+      }
+      if (it.kind === 'quiz' && it.metaPath) {
+        return [rootChildPart(it.metaPath, 'available', WORDS.available), nestedAssignmentPart(it.metaPath, await pkg.readText(it.metaPath))];
+      }
+      if (it.kind === 'link' || it.kind === 'lti') return [];
+      return null; // syllabus, announcements, files: no switch
+    }, null);
+    if (!own) continue;
+    // Links and external tools have no state of their own: only their module entries.
+    if (!own.length && !entryIds(it.resourceId).length) continue;
+    it.publish = await safe(() => publishSwitch(pkg, [...own, ...entryParts(it.resourceId)]), null);
+    if (it.publish && !own.length) it.unpublished = !it.publish.current;
+  }
+  for (const mod of modules) {
+    if (mod.edit) mod.edit.publish = await safe(() => publishSwitch(pkg, [elementPart(MODULE_META, 'module', mod.id, WORDS.active)]), null);
+  }
+  for (const n of subheaders) {
+    if (n.edit) n.edit.publish = await safe(() => publishSwitch(pkg, [elementPart(MODULE_META, 'item', n.id, WORDS.active)]), null);
+  }
 
   // Lookup helpers for in-content links.
   const pagesBySlug = new Map();

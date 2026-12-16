@@ -443,6 +443,79 @@ test('a text header is renamed in the manifest and module_meta only', async () =
   assert.equal(pkg.isModified('course_settings/module_meta.xml'), false);
 });
 
+// Page, assignment and module all store a published state; both items are in the module.
+async function makePublishSample() {
+  const meta = MODULE_META.replace('<title>Week 1</title>', '<title>Week 1</title>\n    <workflow_state>active</workflow_state>')
+    .replace('<content_type>WikiPage</content_type>', '<content_type>WikiPage</content_type>\n        <workflow_state>active</workflow_state>')
+    .replace('    </items>', `      <item identifier="gi2">
+        <content_type>Assignment</content_type>
+        <workflow_state>unpublished</workflow_state>
+        <title>Essay</title>
+        <identifierref>gasg</identifierref>
+        <position>2</position>
+      </item>
+    </items>`);
+  const z = await JSZip.loadAsync(await makeSample({
+    moduleMeta: meta,
+    settings: SETTINGS.replace('<title>Essay</title>', '<title>Essay</title>\n  <workflow_state>unpublished</workflow_state>'),
+  }));
+  z.file('wiki_content/welcome.html', PAGE.replace('<meta name="identifier" content="gpage"/>', '<meta name="identifier" content="gpage"/>\n<meta name="workflow_state" content="active"/>'));
+  return z.generateAsync({ type: 'uint8array' });
+}
+
+test('publish switch: changes the item and its module entries together', async () => {
+  const bytes = await makePublishSample();
+  const pkg = await CanvasPackage.load(bytes, 's.imscc');
+  const course = await buildCourse(pkg);
+  const page = course.items.find((i) => i.kind === 'page');
+  const asg = course.items.find((i) => i.kind === 'assignment');
+  assert.deepEqual([page.publish.current, asg.publish.current], [true, false]);
+  assert.deepEqual(page.publish.paths, ['wiki_content/welcome.html', 'course_settings/module_meta.xml']);
+
+  await page.publish.set(pkg, false);
+  await asg.publish.set(pkg, true);
+  const html = await pkg.readText('wiki_content/welcome.html');
+  assert.match(html, /<meta name="workflow_state" content="unpublished"\/>/);
+  assert.match(await pkg.readText('gasg/assignment_settings.xml'), /<workflow_state>published<\/workflow_state>/);
+  const meta = await pkg.readText('course_settings/module_meta.xml');
+  assert.match(meta, /<item identifier="gi1">\s*<content_type>WikiPage<\/content_type>\s*<workflow_state>unpublished</);
+  assert.match(meta, /<item identifier="gi2">\s*<content_type>Assignment<\/content_type>\s*<workflow_state>active</);
+  assert.match(meta, /<title>Week 1<\/title>\s*<workflow_state>active</, 'module state untouched');
+  await assertOnlyChanged(bytes, await pkg.generate({ type: 'uint8array' }), ['wiki_content/welcome.html', 'gasg/assignment_settings.xml', 'course_settings/module_meta.xml']);
+  const v = await validateAgainstOriginal(pkg);
+  assert.deepEqual([v.newErrors, v.newWarnings], [[], []]);
+
+  // Switching back restores every file byte for byte.
+  await page.publish.set(pkg, true);
+  await asg.publish.set(pkg, false);
+  assert.deepEqual(pkg.changedPaths(), []);
+
+  // Modules switch on their own <module>; their items are not changed.
+  const mod = course.modules[0].edit;
+  await mod.publish.set(pkg, false);
+  assert.deepEqual(pkg.changedPaths(), ['course_settings/module_meta.xml']);
+  assert.match(await pkg.readText('course_settings/module_meta.xml'), /<title>Week 1<\/title>\s*<workflow_state>unpublished</);
+  assert.equal((await buildCourse(pkg)).items.find((i) => i.kind === 'page').publish.current, true);
+});
+
+test('publish switch: only offered where the state is already stored', async () => {
+  // The basic sample has no workflow_state anywhere: nothing would be replaced, so no switch.
+  const course = await buildCourse(await CanvasPackage.load(await makeSample(), 's.imscc'));
+  assert.equal(course.items.find((i) => i.kind === 'page').publish, null);
+  assert.equal(course.items.find((i) => i.kind === 'assignment').publish, null);
+  assert.equal(course.items.find((i) => i.kind === 'file').publish, undefined);
+});
+
+test('validation warns when a module entry and its content disagree', async () => {
+  const pkg = await CanvasPackage.load(await makePublishSample(), 's.imscc');
+  const page = (await buildCourse(pkg)).items.find((i) => i.kind === 'page');
+  await page.fields[0].set(pkg, 'Welcome'); // no-op title, to touch nothing else
+  await pkg.setText(page.paths[0], (await pkg.readText(page.paths[0])).replace('content="active"', 'content="unpublished"'));
+  const v = await validateAgainstOriginal(pkg);
+  assert.equal(v.newErrors.length, 0);
+  assert.deepEqual(v.newWarnings.map((w) => w.message), ['Module entry “Welcome” is published, but the content it points to is unpublished.']);
+});
+
 const sampleFile = existsSync(sampleDir) && readdirSync(sampleDir).find((f) => /\.(imscc|zip)$/i.test(f));
 
 test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/' }, async () => {
@@ -489,9 +562,20 @@ test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/
     await mod.edit.fields[0].set(pkg, mod.edit.title + ' (renamed)');
     for (const p of mod.edit.paths) changed.add(p);
   }
+  // Unpublish an assignment that sits in the most module entries.
+  const pubAsg = course.items.filter((i) => i.kind === 'assignment' && i.publish && i.publish.current && i !== asg)
+    .sort((x, y) => y.publish.paths.length - x.publish.paths.length)[0];
+  if (pubAsg) {
+    await pubAsg.publish.set(pkg, false);
+    for (const p of pubAsg.publish.paths) changed.add(p);
+    console.log('publish switch on', pubAsg.title, '->', pubAsg.publish.paths.join(', '));
+  }
+  console.log('publish switches:', course.items.filter((i) => i.publish).length, 'items,',
+    course.titleEdits.filter((e) => e.publish).length, 'modules/text headers');
   const v = await validateAgainstOriginal(pkg);
   assert.deepEqual(v.newErrors, [], JSON.stringify(v.newErrors));
   assert.deepEqual(new Set(pkg.changedPaths()), changed);
+  assert.deepEqual(v.newWarnings, [], JSON.stringify(v.newWarnings));
 
   const out = await pkg.generate({ type: 'uint8array' });
   await assertOnlyChanged(bytes, out, [...changed]);

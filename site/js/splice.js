@@ -64,6 +64,13 @@ export function getHtmlMeta(html, name) {
   return m ? decodeEntities(m[1]) : null;
 }
 
+// Replaces the content="" of an existing <meta name="…">. Never adds one.
+export function setHtmlMeta(html, name, value) {
+  const re = new RegExp(`(<meta\\s+name="${name}"\\s+content=")([^"]*)(")`, 'i');
+  if (!re.test(html)) throw new Error(`The page has no <meta name="${name}">`);
+  return html.replace(re, (m, a, _, c) => a + escapeXmlAttr(value) + c);
+}
+
 /* ---------------- XML ---------------- */
 
 const TAG_RE = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<![^>]*>|<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g;

@@ -5,9 +5,9 @@
 // the original archive too, and only problems that are *new* in the edited
 // version count against it. Pre-existing ones are listed for information.
 
-import { parseXml, isTextPath, decodeEntities } from './util.js';
+import { parseXml, isTextPath, decodeEntities, firstChildByName, descendantsByName } from './util.js';
 import { parseManifest } from './course.js';
-import { hasHtmlBody, getXmlChildText, hasXmlChild } from './splice.js';
+import { hasHtmlBody, getXmlChildText, hasXmlChild, getHtmlMeta } from './splice.js';
 
 const NUM_RE = /^-?\d+(\.\d+)?$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/;
@@ -132,6 +132,40 @@ export async function validatePackage(pkg) {
     if (isTextPath(p) && pkg.overrides.get(p) instanceof Uint8Array) {
       try { new TextDecoder('utf-8', { fatal: true }).decode(pkg.overrides.get(p)); } catch {
         issues.push(issue('warning', p, 'File is not valid UTF-8 text.'));
+      }
+    }
+  }
+
+  // 7. Published state: a module entry should agree with the content it
+  // points to (pages, assignments and quizzes store their own state too).
+  if (pkg.has('course_settings/module_meta.xml')) {
+    const published = new Map(); // identifier -> true | false
+    for (const p of paths) {
+      try {
+        if (/^wiki_content\/.+\.html?$/i.test(p)) {
+          const html = await pkg.readText(p);
+          const id = getHtmlMeta(html, 'identifier');
+          const st = getHtmlMeta(html, 'workflow_state');
+          if (id && st) published.set(id, st !== 'unpublished');
+        } else if (/assignment_settings\.xml$|assessment_meta\.xml$/.test(p)) {
+          const xml = await pkg.readText(p);
+          const id = (/^\s*(?:<\?[\s\S]*?\?>\s*)?<\w+\s+identifier="([^"]+)"/.exec(xml) || [])[1];
+          const st = /assessment_meta/.test(p) ? getXmlChildText(xml, 'available') : getXmlChildText(xml, 'workflow_state');
+          if (id && st) published.set(id, st !== 'unpublished' && st !== 'false');
+        }
+      } catch { /* not readable: other checks report it */ }
+    }
+    const { doc } = parseXml(await pkg.readText('course_settings/module_meta.xml'));
+    if (doc) {
+      for (const el of descendantsByName(doc.documentElement, 'item')) {
+        const ref = firstChildByName(el, 'identifierref');
+        const st = firstChildByName(el, 'workflow_state');
+        if (!ref || !st || !published.has(ref.textContent.trim())) continue;
+        const entryPub = st.textContent.trim() !== 'unpublished';
+        if (entryPub === published.get(ref.textContent.trim())) continue;
+        const title = (firstChildByName(el, 'title') || { textContent: '' }).textContent.trim();
+        issues.push(issue('warning', 'course_settings/module_meta.xml',
+          `Module entry “${title}” is ${entryPub ? 'published' : 'unpublished'}, but the content it points to is ${entryPub ? 'unpublished' : 'published'}.`));
       }
     }
   }

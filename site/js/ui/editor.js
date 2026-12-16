@@ -2,7 +2,9 @@
 
 import { h, clear, debounce, withBusy, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { CanvasPackage } from '../package.js';
-import { buildCourse, KIND_LABELS, KIND_ORDER, describePath, parseCanvasDate, RUBRICS, pointsPossible } from '../course.js';
+import { buildCourse, KIND_LABELS, KIND_ORDER, describePath, parseCanvasDate, pointsPossible, workflowStates } from '../course.js';
+
+const MODULE_META = 'course_settings/module_meta.xml';
 import { validateAgainstOriginal } from '../validate.js';
 import { lineDiff } from '../diff.js';
 import { formatBytes, isTextPath, parseXml, descendantsByName } from '../util.js';
@@ -55,7 +57,8 @@ export class EditorView {
             h('ul', {},
               h('li', {}, 'Text of pages, assignments, discussions, announcements, the syllabus and quiz descriptions'),
               h('li', {}, 'Titles, points and dates of assignments'),
-              h('li', {}, 'Module names, text headers in modules, web link titles and URLs'))),
+              h('li', {}, 'Module names, text headers in modules, web link titles and URLs'),
+              h('li', {}, 'Whether items and modules are published'))),
           h('div', { class: 'scope-no' }, h('h2', {}, 'Change in Canvas instead'),
             h('ul', {},
               h('li', {}, 'Adding, deleting or moving items and modules'),
@@ -178,7 +181,6 @@ export class EditorView {
 
     this.search = h('input', { type: 'search', class: 'input', placeholder: 'Filter by title…', 'aria-label': 'Filter content' });
     this.search.addEventListener('input', () => this.renderOutline());
-    const unpubCount = this.course.items.filter((i) => i.unpublished).length + this.course.modules.filter((m) => m.unpublished).length;
     const hideBox = h('input', { type: 'checkbox', checked: this.hideUnpublished });
     hideBox.addEventListener('change', () => {
       this.hideUnpublished = hideBox.checked;
@@ -186,8 +188,8 @@ export class EditorView {
       this.renderOutline();
     });
     const hideToggle = h('label', { class: 'hide-unpub small', title: 'Unpublished content is greyed out. Tick to leave it out of the navigation.' },
-      hideBox, ' Hide unpublished', h('span', { class: 'muted' }, ` (${unpubCount})`));
-    const modes = [['modules', 'Modules'], ['assignments', 'Assignments'], ['rubrics', 'Rubrics'], ['files', 'Files'], ['all', 'All']];
+      hideBox, ' Hide unpublished', this.unpubCount = h('span', { class: 'muted' }));
+    const modes = [['modules', 'Modules'], ['assignments', 'Assignments'], ['discussions', 'Discussions'], ['files', 'Files'], ['all', 'All']];
     const seg = h('div', { class: 'seg seg-fill', role: 'tablist', 'aria-label': 'Browse by' },
       modes.map(([m, label]) => h('button', {
         type: 'button', role: 'tab', class: 'seg-btn', 'aria-selected': String(this.outlineMode === m),
@@ -230,12 +232,14 @@ export class EditorView {
     }
   }
 
-  itemModified(it) { return it.isModified ? it.isModified() : it.paths.some((p) => this.pkg.isModified(p)); }
+  itemModified(it) {
+    if (it.publish && it.publish.current !== it.publish.original) return true;
+    return it.isModified ? it.isModified() : it.paths.some((p) => this.pkg.isModified(p));
+  }
 
   // Course items plus the module rename entries, by key.
   findByKey(key) {
     return this.course.items.find((i) => i.key === key)
-      || this.course.rubrics.find((r) => r.key === key)
       || this.course.titleEdits.find((e) => e.key === key);
   }
 
@@ -284,6 +288,8 @@ export class EditorView {
     const match = (t) => !q || (t || '').toLowerCase().includes(q);
     const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true });
     const hide = this.hideUnpublished;
+    const unpub = this.course.items.filter((i) => i.unpublished).length + this.course.modules.filter((m) => m.unpublished).length;
+    if (this.unpubCount) this.unpubCount.textContent = ` (${unpub})`;
     const ofKind = (kind) => this.course.items.filter((i) => i.kind === kind && match(i.title) && !(hide && i.unpublished)).sort(byTitle);
     const empty = (text) => this.outline.append(h('p', { class: 'muted small pad' }, text));
     clear(this.outline);
@@ -314,10 +320,16 @@ export class EditorView {
       const its = ofKind('assignment');
       this.outline.append(...its.map((i) => this.outlineEntry(i)));
       if (!its.length) empty(q ? 'No assignments match.' : 'This export has no assignments.');
-    } else if (this.outlineMode === 'rubrics') {
-      const its = this.course.rubrics.filter((r) => match(r.title)).sort(byTitle);
-      this.outline.append(...its.map((r) => this.outlineEntry(r)));
-      if (!its.length) empty(q ? 'No rubrics match.' : 'This export has no rubrics.');
+    } else if (this.outlineMode === 'discussions') {
+      let any = false;
+      for (const [kind, label] of [['discussion', 'Discussions'], ['announcement', 'Announcements']]) {
+        const its = ofKind(kind);
+        if (!its.length) continue;
+        any = true;
+        this.outline.append(h('details', { class: 'ol-module', open: true },
+          h('summary', {}, `${label} (${its.length})`), its.map((i) => this.outlineEntry(i))));
+      }
+      if (!any) empty(q ? 'No discussions or announcements match.' : 'This export has no discussions or announcements.');
     } else if (this.outlineMode === 'files') {
       // Group by folder, with the folder path as the heading and the file name as the label.
       const folders = new Map();
@@ -395,12 +407,16 @@ export class EditorView {
     this.itemHeader();
     this.pane.append(h('header', { class: 'item-head' },
       h('div', {}, h('span', { class: 'badge kind-' + it.kind }, KIND_LABELS[it.kind]),
-        it.unpublished ? h('span', { class: 'badge badge-state' }, 'Unpublished')
+        (it.publish ? !it.publish.current : it.unpublished) ? h('span', { class: 'badge badge-state' }, 'Unpublished')
           : it.state && it.state !== 'active' && it.state !== 'published' ? h('span', { class: 'badge badge-state' }, it.state) : null, modBadge),
       titleEl,
-      h('div', { class: 'item-paths muted small' }, (it.kind === 'rubric' ? [RUBRICS] : it.paths).join(' · ')),
-      h('div', { class: 'item-actions' }, revertBtn)));
+      h('div', { class: 'item-paths muted small' }, it.paths.join(' · ')),
+      h('div', { class: 'item-actions' }, it.publish ? this.publishButton(it) : null, revertBtn)));
     if (it.note) this.pane.append(h('p', { class: 'note' }, it.note));
+    if (it.publish && it.publish.mixed) {
+      this.pane.append(h('p', { class: 'note note-warn' },
+        'The published state is not the same everywhere it is stored (the item and its module entries disagree). Switching it once sets all of them to the same value.'));
+    }
 
     if (it.fields.length) {
       const form = h('div', { class: 'fields' });
@@ -433,8 +449,7 @@ export class EditorView {
     if (it.body) this.renderBody(it);
     else if (it.kind === 'file') await this.renderFile(it);
     if (it.kind === 'quiz') await this.renderQuizQuestions(it);
-    if (it.kind === 'rubric') await this.renderRubricPage(it);
-    else if (it.rubricRef) await this.renderRubricSection(it);
+    if (it.rubricRef) await this.renderRubricSection(it);
     if (!it.body && it.paths.some((p) => this.pkg.isModified(p))) this.pane.append(this.changesFor(it.paths));
   }
 
@@ -557,24 +572,6 @@ export class EditorView {
     this.pane.append(box);
   }
 
-  // A rubric opened from the Rubrics tab.
-  async renderRubricPage(it) {
-    const r = it.rubric;
-    this.pane.append(h('p', { class: 'note' }, 'Rubrics are read-only here. Change them in Canvas; this export keeps them exactly as they are.'));
-    const facts = [fmtPoints(r.points), `${r.criteria.length} criteri${r.criteria.length === 1 ? 'on' : 'a'}`];
-    if (r.hidePoints) facts.push('points hidden from students');
-    else if (r.hideScoreTotal) facts.push('total hidden from students');
-    if (r.freeForm) facts.push('free-form comments');
-    const used = h('div', { class: 'rubric-used' }, h('strong', {}, 'Used by: '),
-      it.usedBy.length ? it.usedBy.map((o, i) => [i ? ', ' : '', this.itemLink(o)]) : h('span', { class: 'muted' }, 'nothing in this export'));
-    this.pane.append(h('p', { class: 'muted' }, facts.join(' · ')), used);
-    for (const o of it.usedBy) {
-      const warn = this.pointsWarning(r, await this.gradePoints(o), o);
-      if (warn) this.pane.append(warn);
-    }
-    this.pane.append(rubricTable(r));
-  }
-
   changesFor(paths) {
     const box = h('div', { class: 'changes' });
     const changed = paths.filter((p) => this.pkg.isModified(p));
@@ -609,7 +606,45 @@ export class EditorView {
     this.pending = null;
     if (it.revert) await it.revert(this.pkg);
     else for (const p of it.paths) this.pkg.revert(p);
+    // The published state also lives in module_meta.xml, which a file revert does not touch.
+    if (it.publish && it.publish.current !== it.publish.original) await it.publish.set(this.pkg, it.publish.original);
     this.reopen();
+  }
+
+  /* ---- published state ---- */
+
+  publishButton(it) {
+    const pub = it.publish.current;
+    return h('button', {
+      type: 'button', class: 'btn btn-sm pub-switch ' + (pub ? 'pub-on' : 'pub-off'), 'aria-pressed': String(pub),
+      title: `${pub ? 'Published. Click to unpublish' : 'Unpublished. Click to publish'}. Changes ${it.publish.paths.join(' and ')}.`,
+      onclick: () => this.togglePublish(it),
+    }, h('span', { class: 'pub-dot', 'aria-hidden': 'true' }), pub ? 'Published' : 'Unpublished');
+  }
+
+  async togglePublish(it) {
+    await this.flush();
+    const next = !it.publish.current;
+    try {
+      await it.publish.set(this.pkg, next);
+    } catch (e) {
+      toast('Could not change the published state: ' + (e.message || e), 'error');
+      return;
+    }
+    if (this.course.items.includes(it)) it.unpublished = !next;
+    await this.syncModuleStates();
+    this.renderOutline();
+    this.refreshMarkers();
+    await this.openItem(it);
+    toast(`${it.title}: ${next ? 'published' : 'unpublished'}.`, 'ok');
+  }
+
+  // Re-reads module and module entry states after a switch, for the navigation.
+  async syncModuleStates() {
+    if (!this.pkg.has(MODULE_META)) return;
+    const states = workflowStates(await this.pkg.readText(MODULE_META));
+    const walk = (nodes) => { for (const n of nodes) { n.unpublished = states.get(n.id) === 'unpublished'; walk(n.children); } };
+    walk(this.course.modules);
   }
 
   async showChanges() {
