@@ -21,6 +21,7 @@ export const KIND_LABELS = {
   file: 'File',
   module: 'Module',
   rubric: 'Rubric',
+  subheader: 'Text header',
   other: 'Other',
 };
 
@@ -201,44 +202,81 @@ function xmlHtmlBody(path, tag) {
 
 const MANIFEST = 'imsmanifest.xml';
 const MODULE_META = 'course_settings/module_meta.xml';
+const FILES_META = 'course_settings/files_meta.xml';
 
-// A module's name is stored twice: on its <item> in imsmanifest.xml and on its
-// <module> in course_settings/module_meta.xml (which Canvas reads on import).
-// Both carry the same identifier. Renaming changes only those two <title>
-// texts. If either cannot be found, the module is shown read-only.
-async function moduleEditor(pkg, mod) {
+// identifier -> workflow_state of every module and module item.
+function workflowStates(xml) {
+  const out = new Map();
+  const { doc } = parseXml(xml);
+  if (!doc) return out;
+  for (const tag of ['module', 'item']) {
+    for (const el of descendantsByName(doc.documentElement, tag)) {
+      const id = el.getAttribute('identifier');
+      const st = firstChildByName(el, 'workflow_state');
+      if (id && st) out.set(id, st.textContent.trim());
+    }
+  }
+  return out;
+}
+
+// Identifiers of files that are locked (unpublished) in files_meta.xml.
+function lockedFiles(xml) {
+  const out = new Set();
+  const { doc } = parseXml(xml);
+  if (!doc) return out;
+  for (const f of descendantsByName(doc.documentElement, 'file')) {
+    const l = firstChildByName(f, 'locked');
+    if (l && l.textContent.trim() === 'true' && f.getAttribute('identifier')) out.add(f.getAttribute('identifier'));
+  }
+  return out;
+}
+
+// The name of a module, or the text of a text header inside a module, is
+// stored twice: on its <item> in imsmanifest.xml and in
+// course_settings/module_meta.xml (which Canvas reads on import), on a
+// <module> or an <item>. Both carry the same identifier. Renaming changes only
+// those two <title> texts. If either cannot be found, it is shown read-only.
+const TITLE_EDITORS = {
+  module: { metaEl: 'module', label: 'Module name', noun: 'module', fallback: 'Module',
+    scope: 'The items inside the module are not changed.' },
+  subheader: { metaEl: 'item', label: 'Header text', noun: 'text header', fallback: 'Text header',
+    scope: 'It is only a label in the module; no content is changed.' },
+};
+
+async function moduleEditor(pkg, mod, kind = 'module') {
+  const cfg = TITLE_EDITORS[kind];
   const hasMeta = pkg.has(MODULE_META);
   const paths = hasMeta ? [MANIFEST, MODULE_META] : [MANIFEST];
   const title = (xml, el) => { try { return getElementChildText(xml, el, mod.id, 'title'); } catch { return null; } };
   let problem = null;
   if (title(await pkg.readText(MANIFEST), 'item') === null) {
     problem = 'Its name in imsmanifest.xml is not stored as plain text.';
-  } else if (hasMeta && title(await pkg.readText(MODULE_META), 'module') === null) {
+  } else if (hasMeta && title(await pkg.readText(MODULE_META), cfg.metaEl) === null) {
     problem = 'It is not listed in course_settings/module_meta.xml under the same identifier, so Canvas could keep the old name.';
   }
   const origManifest = await pkg.readOriginalText(MANIFEST);
   const originalTitle = (origManifest && title(origManifest, 'item')) ?? mod.title;
 
   const nameField = {
-    id: 'title', label: 'Module name', type: 'text', paths,
+    id: 'title', label: cfg.label, type: 'text', paths,
     get: async (p) => getElementChildText(await p.readText(MANIFEST), 'item', mod.id, 'title') ?? '',
     set: async (p, v) => {
       // Work out both files before writing either, so a failure changes nothing.
       const man = setElementChildText(await p.readText(MANIFEST), 'item', mod.id, 'title', v);
-      const meta = hasMeta ? setElementChildText(await p.readText(MODULE_META), 'module', mod.id, 'title', v) : null;
+      const meta = hasMeta ? setElementChildText(await p.readText(MODULE_META), cfg.metaEl, mod.id, 'title', v) : null;
       await p.setText(MANIFEST, man);
       if (meta !== null) await p.setText(MODULE_META, meta);
     },
   };
   const it = {
-    kind: 'module', key: 'module:' + mod.id, title: mod.title || 'Module', paths,
+    kind, key: kind + ':' + mod.id, title: mod.title || cfg.fallback, paths,
     fields: problem ? [] : [nameField], body: null,
-    // Both files are shared by every module, so "edited" means this module's name changed.
+    // Both files are shared by every module, so "edited" means this title changed.
     isModified: () => it.title !== originalTitle,
     revert: problem ? null : (p) => nameField.set(p, originalTitle),
     note: problem
-      ? `This module can’t be renamed here. ${problem}`
-      : `Renaming changes the module’s name in ${hasMeta ? 'imsmanifest.xml and course_settings/module_meta.xml' : 'imsmanifest.xml'}. The items inside the module are not changed.`,
+      ? `This ${cfg.noun} can’t be renamed here. ${problem}`
+      : `Renaming changes the ${cfg.noun}’s text in ${hasMeta ? 'imsmanifest.xml and course_settings/module_meta.xml' : 'imsmanifest.xml'}. ${cfg.scope}`,
   };
   return it;
 }
@@ -273,6 +311,7 @@ export async function buildCourse(pkg) {
           identifier: getHtmlMeta(html, 'identifier'),
           due: (() => { const t = getHtmlMeta(html, 'todo_date'); return t ? { at: t, label: 'To do' } : null; })(),
           state: getHtmlMeta(html, 'workflow_state'),
+          unpublished: getHtmlMeta(html, 'workflow_state') === 'unpublished',
           fields: [htmlTitleField(path)],
           body: hasHtmlBody(html) ? htmlBody(path) : null,
         });
@@ -302,6 +341,7 @@ export async function buildCourse(pkg) {
         add({
           kind: 'assignment', resourceId: r.id, title: getXmlChildText(xml, 'title') || r.id, due: findDue(xml),
           paths: [htmlPath, settings], state: await safe(async () => getXmlChildText(xml, 'workflow_state')),
+          unpublished: await safe(async () => getXmlChildText(xml, 'workflow_state') === 'unpublished', false),
           fields, body: htmlPath ? htmlBody(htmlPath) : null,
           rubricRef: rubricRef(xml), gradedIn: settings,
           note: htmlPath ? null : 'This assignment has no description file in the export.',
@@ -330,6 +370,7 @@ export async function buildCourse(pkg) {
           title: getXmlChildText(topicXml, 'title') || r.id, paths: [topicPath, metaPath],
           fields: [titleField], body: hasXmlChild(topicXml, 'text') ? xmlHtmlBody(topicPath, 'text') : null,
           rubricRef: isAnn ? null : rubricRef(metaXml), gradedIn: metaPath,
+          unpublished: metaXml ? await safe(async () => getXmlChildText(metaXml, 'workflow_state') === 'unpublished', false) : false,
         });
       } else if (t.startsWith('imsqti')) {
         const metaRes = r.deps.map((d) => res.get(d)).find((d) => d && d.href && /assessment_meta\.xml$/.test(d.href));
@@ -338,6 +379,7 @@ export async function buildCourse(pkg) {
         const paths = [...r.files, ...(metaRes ? metaRes.files : [])];
         add({
           kind: 'quiz', resourceId: r.id, due: findDue(metaXml),
+          unpublished: metaXml ? await safe(async () => getXmlChildText(metaXml, 'available') === 'false', false) : false,
           title: (metaXml && getXmlChildText(metaXml, 'title')) || r.id, paths,
           fields: [],
           body: metaXml && hasXmlChild(metaXml, 'description') ? xmlHtmlBody(metaPath, 'description') : null,
@@ -380,12 +422,30 @@ export async function buildCourse(pkg) {
     }
   }
 
-  // Resolve module items to course items.
-  const resolve = (nodes) => nodes.map((n) => ({ ...n, item: n.ref ? byResource.get(n.ref) || null : null, children: resolve(n.children) }));
+  // Files: a locked file in files_meta.xml is unpublished (hidden only means
+  // "available with a link", which students can still open).
+  if (pkg.has(FILES_META)) {
+    const locked = await safe(async () => lockedFiles(await pkg.readText(FILES_META)), new Set());
+    for (const it of items) if (it.kind === 'file' && locked.has(it.resourceId)) it.unpublished = true;
+  }
+
+  // Resolve module items to course items. `unpublished` on a module or module
+  // item comes from its <workflow_state> in module_meta.xml.
+  const moduleStates = pkg.has(MODULE_META) ? await safe(async () => workflowStates(await pkg.readText(MODULE_META)), new Map()) : new Map();
+  const resolve = (nodes) => nodes.map((n) => ({
+    ...n, item: n.ref ? byResource.get(n.ref) || null : null,
+    unpublished: moduleStates.get(n.id) === 'unpublished',
+    children: resolve(n.children),
+  }));
   const modules = resolve(manifest.modules);
+  // Text headers: module entries that point to no content.
+  const subheaders = [];
+  const walkSubs = (nodes) => { for (const n of nodes) { if (!n.ref && n.id) subheaders.push(n); walkSubs(n.children); } };
   for (const mod of modules) {
     if (mod.id) mod.edit = await safe(() => moduleEditor(pkg, mod), null);
+    walkSubs(mod.children);
   }
+  for (const n of subheaders) n.edit = await safe(() => moduleEditor(pkg, n, 'subheader'), null);
 
   // Lookup helpers for in-content links.
   const pagesBySlug = new Map();
@@ -406,7 +466,10 @@ export async function buildCourse(pkg) {
     if (it.rubricEntry) it.rubricEntry.usedBy.push(it);
   }
 
-  return { title: manifest.title || pkg.name, manifest, items, modules, byResource, pagesBySlug, byIdentifier, rubrics };
+  // Module names and text headers that can be renamed, see moduleEditor.
+  const titleEdits = [...modules, ...subheaders].map((n) => n.edit).filter(Boolean);
+
+  return { title: manifest.title || pkg.name, manifest, items, modules, byResource, pagesBySlug, byIdentifier, rubrics, titleEdits };
 }
 
 // Friendly label for a path, used in diff and validation lists.

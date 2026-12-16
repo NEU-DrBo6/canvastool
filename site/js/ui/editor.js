@@ -21,6 +21,7 @@ export class EditorView {
     this.course = null;
     this.current = null;
     this.outlineMode = 'modules';
+    this.hideUnpublished = readPref('hideUnpublished') === '1';
     this.bodyTab = 'visual';
     this.pending = null; // pending debounced commit
     this.autosave = null; // keeps edits in the browser, see autosave.js
@@ -54,7 +55,7 @@ export class EditorView {
             h('ul', {},
               h('li', {}, 'Text of pages, assignments, discussions, announcements, the syllabus and quiz descriptions'),
               h('li', {}, 'Titles, points and dates of assignments'),
-              h('li', {}, 'Module names, web link titles and URLs'))),
+              h('li', {}, 'Module names, text headers in modules, web link titles and URLs'))),
           h('div', { class: 'scope-no' }, h('h2', {}, 'Change in Canvas instead'),
             h('ul', {},
               h('li', {}, 'Adding, deleting or moving items and modules'),
@@ -177,6 +178,15 @@ export class EditorView {
 
     this.search = h('input', { type: 'search', class: 'input', placeholder: 'Filter by title…', 'aria-label': 'Filter content' });
     this.search.addEventListener('input', () => this.renderOutline());
+    const unpubCount = this.course.items.filter((i) => i.unpublished).length + this.course.modules.filter((m) => m.unpublished).length;
+    const hideBox = h('input', { type: 'checkbox', checked: this.hideUnpublished });
+    hideBox.addEventListener('change', () => {
+      this.hideUnpublished = hideBox.checked;
+      writePref('hideUnpublished', hideBox.checked ? '1' : '0');
+      this.renderOutline();
+    });
+    const hideToggle = h('label', { class: 'hide-unpub small', title: 'Unpublished content is greyed out. Tick to leave it out of the navigation.' },
+      hideBox, ' Hide unpublished', h('span', { class: 'muted' }, ` (${unpubCount})`));
     const modes = [['modules', 'Modules'], ['assignments', 'Assignments'], ['rubrics', 'Rubrics'], ['files', 'Files'], ['all', 'All']];
     const seg = h('div', { class: 'seg seg-fill', role: 'tablist', 'aria-label': 'Browse by' },
       modes.map(([m, label]) => h('button', {
@@ -197,7 +207,7 @@ export class EditorView {
       [[[ALT, '↑'], [ALT, '↓']], 'previous / next item'],
       [[[MOD, 'S']], 'download'],
     ], () => this.showShortcuts());
-    this.root.append(bar, splitLayout(h('aside', { class: 'sidebar' }, this.pinned, seg, this.search, this.outline, hint), this.pane));
+    this.root.append(bar, splitLayout(h('aside', { class: 'sidebar' }, this.pinned, seg, this.search, hideToggle, this.outline, hint), this.pane));
     this.renderOutline();
     this.refreshMarkers();
   }
@@ -226,14 +236,15 @@ export class EditorView {
   findByKey(key) {
     return this.course.items.find((i) => i.key === key)
       || this.course.rubrics.find((r) => r.key === key)
-      || this.course.modules.map((m) => m.edit).find((e) => e && e.key === key);
+      || this.course.titleEdits.find((e) => e.key === key);
   }
 
   moduleSummary(mod) {
     const ed = mod.edit;
     const label = (ed ? ed.title : mod.title) || 'Module';
-    if (!ed) return h('summary', {}, label);
-    return h('summary', { class: 'ol-mod-head' + (this.current === ed ? ' active' : ''), dataset: { key: ed.key } },
+    const unpub = mod.unpublished ? { title: 'Unpublished module' } : {};
+    if (!ed) return h('summary', { class: mod.unpublished ? 'unpub' : null, ...unpub }, label);
+    return h('summary', { class: 'ol-mod-head' + (this.current === ed ? ' active' : '') + (mod.unpublished ? ' unpub' : ''), dataset: { key: ed.key }, ...unpub },
       h('span', { class: 'ol-label' }, label),
       h('span', { class: 'mod-dot', title: 'Edited', hidden: !this.itemModified(ed) }),
       h('button', {
@@ -242,10 +253,27 @@ export class EditorView {
       }, '✎'));
   }
 
-  outlineEntry(it, label, depth = 0) {
+  // A text header inside a module. Hover shows ✎ to change its text.
+  subheaderEntry(n, depth, why) {
+    const ed = n.edit;
+    const label = (ed ? ed.title : n.title) || 'Text header';
+    const cls = 'ol-sub' + (why ? ' unpub' : '');
+    if (!ed) return h('div', { class: cls, style: `--depth:${depth}`, title: why }, label);
+    return h('div', {
+      class: cls + ' ol-mod-head' + (this.current === ed ? ' active' : ''), style: `--depth:${depth}`, title: why, dataset: { key: ed.key },
+    }, h('span', { class: 'ol-label' }, label),
+    h('span', { class: 'mod-dot', title: 'Edited', hidden: !this.itemModified(ed) }),
+    h('button', {
+      type: 'button', class: 'ol-mod-edit', title: 'Change header text', 'aria-label': `Change text header ${label}`,
+      onclick: (e) => { e.stopPropagation(); this.openItem(ed); },
+    }, '✎'));
+  }
+
+  // why: the reason the entry is unpublished (greyed out), or null.
+  outlineEntry(it, label, depth = 0, why = it.unpublished ? 'Unpublished' : null) {
     return h('button', {
-      type: 'button', class: 'ol-item' + (this.current === it ? ' active' : ''), style: `--depth:${depth}`,
-      dataset: { key: it.key }, onclick: () => this.openItem(it),
+      type: 'button', class: 'ol-item' + (this.current === it ? ' active' : '') + (why ? ' unpub' : ''), style: `--depth:${depth}`,
+      dataset: { key: it.key }, onclick: () => this.openItem(it), title: why,
     }, h('span', { class: 'kind-dot kind-' + it.kind, title: KIND_LABELS[it.kind] }), h('span', { class: 'ol-label' }, label || it.title),
     dueBadge(it.due),
     h('span', { class: 'mod-dot', title: 'Edited', hidden: !this.itemModified(it) }));
@@ -255,16 +283,23 @@ export class EditorView {
     const q = (this.search.value || '').trim().toLowerCase();
     const match = (t) => !q || (t || '').toLowerCase().includes(q);
     const byTitle = (a, b) => a.title.localeCompare(b.title, undefined, { numeric: true });
-    const ofKind = (kind) => this.course.items.filter((i) => i.kind === kind && match(i.title)).sort(byTitle);
+    const hide = this.hideUnpublished;
+    const ofKind = (kind) => this.course.items.filter((i) => i.kind === kind && match(i.title) && !(hide && i.unpublished)).sort(byTitle);
     const empty = (text) => this.outline.append(h('p', { class: 'muted small pad' }, text));
     clear(this.outline);
     if (this.outlineMode === 'modules') {
       for (const mod of this.course.modules) {
+        if (hide && mod.unpublished) continue;
         const rows = [];
+        // Greyed out when the content, its module entry or the whole module is unpublished.
+        const reason = (n) => (mod.unpublished ? 'In an unpublished module'
+          : n.item && n.item.unpublished ? 'Unpublished' : n.unpublished ? 'Unpublished in this module' : null);
         const walk = (nodes, depth) => {
           for (const n of nodes) {
-            if (n.item) { if (match(n.title) || match(n.item.title)) rows.push(this.outlineEntry(n.item, n.title, depth)); }
-            else if (!n.ref && match(n.title)) rows.push(h('div', { class: 'ol-sub', style: `--depth:${depth}` }, n.title));
+            const why = reason(n);
+            if (hide && why) continue;
+            if (n.item) { if (match(n.title) || match(n.item.title)) rows.push(this.outlineEntry(n.item, n.title, depth, why)); }
+            else if (!n.ref && match(n.edit ? n.edit.title : n.title)) rows.push(this.subheaderEntry(n, depth, why));
             walk(n.children, depth + 1);
           }
         };
@@ -287,7 +322,7 @@ export class EditorView {
       // Group by folder, with the folder path as the heading and the file name as the label.
       const folders = new Map();
       for (const it of this.course.items) {
-        if (it.kind !== 'file' || !match(it.title)) continue;
+        if (it.kind !== 'file' || !match(it.title) || (hide && it.unpublished)) continue;
         const cut = it.title.lastIndexOf('/');
         const dir = cut < 0 ? '' : it.title.slice(0, cut);
         if (!folders.has(dir)) folders.set(dir, []);
@@ -360,7 +395,8 @@ export class EditorView {
     this.itemHeader();
     this.pane.append(h('header', { class: 'item-head' },
       h('div', {}, h('span', { class: 'badge kind-' + it.kind }, KIND_LABELS[it.kind]),
-        it.state && it.state !== 'active' && it.state !== 'published' ? h('span', { class: 'badge badge-state' }, it.state) : null, modBadge),
+        it.unpublished ? h('span', { class: 'badge badge-state' }, 'Unpublished')
+          : it.state && it.state !== 'active' && it.state !== 'published' ? h('span', { class: 'badge badge-state' }, it.state) : null, modBadge),
       titleEl,
       h('div', { class: 'item-paths muted small' }, (it.kind === 'rubric' ? [RUBRICS] : it.paths).join(' · ')),
       h('div', { class: 'item-actions' }, revertBtn)));
@@ -717,3 +753,7 @@ function rubricTable(r) {
     h('tbody', {}, rows),
     h('tfoot', {}, h('tr', {}, h('td', { colspan: '3' }, `Total: ${fmtPoints(r.points)}`)))));
 }
+
+// View preferences, kept in this browser. Storage can be unavailable (private mode).
+function readPref(name) { try { return localStorage.getItem('canvastool.' + name); } catch { return null; } }
+function writePref(name, v) { try { localStorage.setItem('canvastool.' + name, v); } catch { /* ignore */ } }

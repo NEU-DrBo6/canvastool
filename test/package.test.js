@@ -387,6 +387,62 @@ test('compare: related changes in a whole file point at the whole file', async (
   assert.deepEqual(relatedBlocks(st, 'web_resources/extra.png').filter((r) => r.path === RUBRICS), [{ path: RUBRICS, id: 0 }]);
 });
 
+test('unpublished content is flagged from each place Canvas stores it', async () => {
+  const z = await JSZip.loadAsync(await makeSample());
+  z.file('wiki_content/welcome.html', PAGE.replace('<meta name="identifier" content="gpage"/>', '<meta name="identifier" content="gpage"/>\n<meta name="workflow_state" content="unpublished"/>'));
+  z.file('gasg/assignment_settings.xml', SETTINGS.replace('<title>Essay</title>', '<title>Essay</title>\n  <workflow_state>published</workflow_state>'));
+  z.file('course_settings/module_meta.xml', MODULE_META.replace('<title>Week 1</title>', '<title>Week 1</title>\n    <workflow_state>unpublished</workflow_state>')
+    .replace('<content_type>WikiPage</content_type>', '<content_type>WikiPage</content_type>\n        <workflow_state>unpublished</workflow_state>'));
+  z.file('course_settings/files_meta.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<fileMeta xmlns="http://canvas.instructure.com/xsd/cccv1p0"><files><file identifier="gimg"><locked>true</locked></file></files></fileMeta>
+`);
+  const course = await buildCourse(await CanvasPackage.load(await z.generateAsync({ type: 'uint8array' }), 's.imscc'));
+  const by = (k) => course.items.find((i) => i.kind === k);
+  assert.equal(by('page').unpublished, true);
+  assert.equal(by('assignment').unpublished, false);
+  assert.equal(by('file').unpublished, true);
+  assert.equal(course.modules[0].unpublished, true);
+  assert.equal(course.modules[0].children[0].unpublished, true, 'module item state');
+  assert.equal(course.modules[0].children[1].unpublished, false);
+});
+
+test('a text header is renamed in the manifest and module_meta only', async () => {
+  const man = MANIFEST.replace('<item identifier="gi2" identifierref="gasg">', '<item identifier="gsub"><title>PIXEL ART</title></item>\n          <item identifier="gi2" identifierref="gasg">');
+  const meta = MODULE_META.replace('    </items>', `      <item identifier="gsub">
+        <content_type>ContextModuleSubHeader</content_type>
+        <workflow_state>active</workflow_state>
+        <title>PIXEL ART</title>
+        <position>2</position>
+      </item>
+    </items>`);
+  const z = await JSZip.loadAsync(await makeSample({ moduleMeta: meta }));
+  z.file('imsmanifest.xml', man);
+  const bytes = await z.generateAsync({ type: 'uint8array' });
+  const pkg = await CanvasPackage.load(bytes, 's.imscc');
+  const course = await buildCourse(pkg);
+  const sub = course.titleEdits.find((e) => e.kind === 'subheader');
+  assert.ok(sub, 'text header is editable');
+  assert.equal(sub.title, 'PIXEL ART');
+  assert.equal(sub.key, 'subheader:gsub');
+  await sub.fields[0].set(pkg, 'Pixel Art & Animation');
+  sub.title = 'Pixel Art & Animation';
+  assert.ok(sub.isModified());
+
+  const m = await pkg.readText('imsmanifest.xml');
+  assert.match(m, /<item identifier="gsub"><title>Pixel Art &amp; Animation<\/title><\/item>/);
+  assert.match(m, /<title>Week 1<\/title>/, 'module name untouched');
+  const mm = await pkg.readText('course_settings/module_meta.xml');
+  assert.match(mm, /<title>Pixel Art &amp; Animation<\/title>/);
+  assert.equal((mm.match(/<title>Week 1<\/title>/g) || []).length, 1);
+  assert.deepEqual(await (await validateAgainstOriginal(pkg)).newErrors, []);
+  await assertOnlyChanged(bytes, await pkg.generate({ type: 'uint8array' }), ['imsmanifest.xml', 'course_settings/module_meta.xml']);
+
+  // Revert restores both files exactly.
+  await sub.revert(pkg);
+  assert.equal(pkg.isModified('imsmanifest.xml'), false);
+  assert.equal(pkg.isModified('course_settings/module_meta.xml'), false);
+});
+
 const sampleFile = existsSync(sampleDir) && readdirSync(sampleDir).find((f) => /\.(imscc|zip)$/i.test(f));
 
 test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/' }, async () => {
@@ -399,6 +455,8 @@ test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/
   const linked = course.items.filter((i) => i.rubricRef);
   console.log('rubrics:', course.rubrics.length, 'linked items:', linked.length, 'missing:', linked.filter((i) => !i.rubricEntry).length);
   if (pkg.has(RUBRICS)) assert.ok(course.rubrics.length > 0);
+  console.log('unpublished:', course.items.filter((i) => i.unpublished).map((i) => i.kind).sort().join(' ') || 'none',
+    '| modules:', course.modules.filter((m) => m.unpublished).length);
 
   const base = await validateAgainstOriginal(pkg);
   console.log('pre-existing issues in the original export:', base.preexisting.length);
@@ -424,6 +482,8 @@ test('real Canvas export round-trip', { skip: !sampleFile && 'no file in Sample/
     await syl.body.set(pkg, (await syl.body.get(pkg)).replace(/<p>/, '<p>Edited. '));
     changed.add(syl.paths[0]);
   }
+  console.log('editable text headers:', course.titleEdits.filter((e) => e.kind === 'subheader' && e.fields.length).length,
+    'of', course.titleEdits.filter((e) => e.kind === 'subheader').length);
   const mod = course.modules.find((m) => m.edit && m.edit.fields.length);
   if (mod) {
     await mod.edit.fields[0].set(pkg, mod.edit.title + ' (renamed)');
