@@ -62,24 +62,24 @@ export function downloadBlob(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-// A drop zone + file picker. onFile(file) is called with the chosen File.
-export function dropZone({ title, hint, onFile, accept = '.imscc,.zip' }) {
-  const input = h('input', { type: 'file', accept, hidden: true });
+// A drop zone + file picker. onFile(file) is called with the chosen File;
+// with multiple, once for each chosen or dropped file.
+export function dropZone({ title, hint, onFile, accept = '.imscc,.zip', multiple = false }) {
+  const input = h('input', { type: 'file', accept, hidden: true, multiple });
   const zone = h('label', { class: 'dropzone', tabindex: '0' },
     h('div', { class: 'dz-icon', 'aria-hidden': 'true' }, '⇧'),
     h('div', { class: 'dz-title' }, title),
     h('div', { class: 'dz-hint' }, hint || 'Drop a Canvas export (.imscc) here, or click to choose a file.'),
     input,
   );
-  input.addEventListener('change', () => { if (input.files[0]) onFile(input.files[0]); input.value = ''; });
+  input.addEventListener('change', () => { for (const f of multiple ? [...input.files] : [...input.files].slice(0, 1)) onFile(f); input.value = ''; });
   zone.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); input.click(); } });
   zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
   zone.addEventListener('dragleave', () => zone.classList.remove('over'));
   zone.addEventListener('drop', (e) => {
     e.preventDefault();
     zone.classList.remove('over');
-    const f = e.dataTransfer.files[0];
-    if (f) onFile(f);
+    for (const f of multiple ? [...e.dataTransfer.files] : [...e.dataTransfer.files].slice(0, 1)) onFile(f);
   });
   return zone;
 }

@@ -1,13 +1,16 @@
 # CanvasTool
 
-A static web app for working with Canvas course exports (`.imscc`):
+A static web app for working with Canvas course exports (`.imscc`) and quiz results:
 
 CanvasTool is mainly a viewer. It allows small text edits but no structural changes: items and modules cannot be added, deleted or moved, and quiz questions, rubrics, files and course settings are read-only.
 
 - **Review & Edit**: browse a course export by module or by type (rubrics are shown read-only with their assignments, group assignments show their group set, and a read-only *Grading* view lists the assignment groups with their weights, drop rules, each item's share of the final grade and the letter-grade scheme), and make small edits to pages, assignments (title, description, points, dates), discussions and announcements, the syllabus, quiz descriptions, web links, and module names and text headers. Items and modules can be published or unpublished; the state is changed everywhere Canvas stores it. Then download a package to import back into Canvas.
 - **Compare & Merge**: open two versions of the same course, see every difference down to the word, accept or reject each change (rubrics, quiz questions and course settings are taken or left as whole files), and download the merged result (or open it in the editor). Pages open side by side with the differences highlighted, module and item changes (renames, additions, moves) are listed in plain words under *Course structure*, and after each decision the next undecided change opens.
+- **Quiz Results by Group**: open Canvas quiz reports and a group roster (both CSV) and see each group's scores next to the class: averages, lowest and highest, the share of points per question, every member's points per question, and a comparison across quizzes. Groups can also be created and assigned in the tool. Quiz results stay in memory; the groups are kept in the browser's localStorage (`site/js/quizresults.js`, `site/js/ui/groups.js`). To download the files in Canvas:
+  - Quiz results: Quizzes → select the quiz → Quiz Statistics (under Related Items) → Student Analysis.
+  - Groups: People → select the group set → the three dots next to **+ Import** and **+ Group** → Download Group Category Roster CSV.
 
-Both views have keyboard shortcuts. A hint sits under the navigation, and <kbd>?</kbd> lists them all.
+Review & Edit and Compare & Merge have keyboard shortcuts. A hint sits under the navigation, and <kbd>?</kbd> lists them all.
 
 Everything runs in the browser. Course files are never uploaded, and there is no server. Edits are saved in the browser's IndexedDB as you type (`site/js/autosave.js`), together with a copy of the original export, so a closed or crashed tab can be resumed from the start page. The saved copy is removed after a download or when discarded.
 

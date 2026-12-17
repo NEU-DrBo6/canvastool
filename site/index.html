@@ -14,6 +14,7 @@
   <nav class="mainnav" aria-label="Sections">
     <button type="button" data-view="edit">Review &amp; Edit</button>
     <button type="button" data-view="compare">Compare &amp; Merge</button>
+    <button type="button" data-view="groups">Quiz Results by Group</button>
     <button type="button" data-view="help">Help</button>
   </nav>
   <div class="privacy muted small">Files stay in your browser</div>
@@ -22,6 +23,7 @@
 <main>
   <section id="view-edit" class="view"></section>
   <section id="view-compare" class="view" hidden></section>
+  <section id="view-groups" class="view" hidden></section>
   <section id="view-help" class="view help" hidden>
     <article class="prose">
       <h1>How to use CanvasTool</h1>
@@ -39,6 +41,16 @@
       <p>Pages, assignments and other HTML content open <strong>side by side</strong>, with removed text in red, added text in green and changed paragraphs in yellow. Use <strong>Next change</strong> to step through them, or switch to <strong>Source changes</strong> to accept or reject single changes.</p>
       <p>Module names, module items and their order live in <code>imsmanifest.xml</code> and <code>course_settings/module_meta.xml</code>. <strong>Course structure</strong>, at the top of the list, describes those changes in plain words (for example “Module renamed: Week 1 → Week One”) and accepts or rejects them in both files at once.</p>
       <p>When B adds a page, assignment or file, the manifest (<code>imsmanifest.xml</code>) and often <code>course_settings/module_meta.xml</code> change too. Accept those matching changes as well; the <em>related changes</em> button does this for you.</p>
+      <h2>Quiz results by group</h2>
+      <p>Under <strong>Quiz Results by Group</strong>, open one or more quiz reports and your groups, both as CSV files downloaded from Canvas:</p>
+      <ul>
+        <li><strong>Quiz results:</strong> Quizzes &rarr; select the quiz &rarr; <strong>Quiz Statistics</strong> (under Related Items) &rarr; <strong>Student Analysis</strong>. Repeat for every quiz you want to compare.</li>
+        <li><strong>Groups:</strong> People &rarr; select the tab of the group set &rarr; the three dots (&#8942;) next to the <strong>+ Import</strong> and <strong>+ Group</strong> buttons &rarr; <strong>Download Group Category Roster CSV</strong>.</li>
+      </ul>
+      <p>Course exports (<code>.imscc</code>) and quiz exports contain neither results nor groups, because Canvas leaves student data out of them.</p>
+      <p>You can drop both kinds of file at once; CanvasTool tells them apart. Students are matched to their group by their Canvas user ID. You can also create, rename and delete groups in the sidebar and pick a group next to each student, and export the groups as a CSV to reuse them.</p>
+      <p><strong>Groups compared</strong> shows each group's average, lowest and highest score, and per question the share of the points the group earned, next to the class. Below it, each group lists its members with their points per question (hover a cell for the student's answer) and anyone in the group without a result. With several quizzes, <strong>All quizzes</strong> compares the groups across them. When a student made several attempts, choose whether the highest (Canvas's default) or the latest counts.</p>
+      <p>Quiz results stay in memory and are forgotten when you close the tab. The groups (student IDs, names and group names) are remembered in this browser until you clear them.</p>
       <h2>Keyboard shortcuts</h2>
       <p>Press <kbd>?</kbd> in either view for the full list. The most useful ones:</p>
       <ul>

@@ -362,3 +362,32 @@ kbd { font-family: var(--mono); font-size: 11px; line-height: 1; padding: 2px 5p
   .sbs { grid-template-columns: 1fr; }
   .privacy { display: none; }
 }
+
+/* Quiz results by group */
+.qg-steps { font-size: 16px; padding-left: 22px; }
+.qg-steps li { margin-bottom: 8px; }
+.qg-side { overflow: hidden; }
+.qg-side-head { display: flex; align-items: center; gap: 6px; }
+.qg-side-head h2 { font-size: 16px; margin: 0; flex: 1; }
+.qg-add { display: flex; gap: 6px; }
+.qg-add .input { padding: 5px 8px; }
+.qg-summary { display: flex; align-items: center; gap: 2px; }
+.qg-summary .qg-gname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qg-summary:hover .ol-mod-edit, .qg-summary .ol-mod-edit:focus-visible { opacity: 1; }
+.qg-rename { flex: 1; padding: 2px 6px; font-size: 13px; }
+.qg-student { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 20px; font-size: 14px; }
+.qg-student .qg-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qg-student.qg-absent .qg-name { color: #9aa5b1; font-style: italic; }
+.qg-select { font: inherit; font-size: 13px; padding: 2px 4px; border: 1px solid var(--line-strong); border-radius: 5px; background: #fff; max-width: 140px; }
+.qg-toolbar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+.qg-toolbar .seg { margin: 0; max-width: 100%; overflow-x: auto; }
+.qg-seg .seg-btn { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+table.qg-table th[scope="row"] { white-space: nowrap; }
+table.qg-table .qg-cell { min-width: 44px; }
+.qg-hi { background: var(--ok-bg); color: var(--ok); }
+.qg-mid { background: var(--warn-bg); color: var(--warn); }
+.qg-lo { background: var(--bad-bg); color: var(--bad); }
+.qg-na { color: var(--muted); }
+table.qg-table tr.qg-class th, table.qg-table tr.qg-class td { font-weight: 650; }
+.qg-questions { margin: 8px 0; padding-left: 26px; font-size: 14px; }
+.qg-questions li { margin-bottom: 6px; }

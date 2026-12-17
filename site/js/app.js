@@ -1,13 +1,16 @@
 import { EditorView } from './ui/editor.js';
 import { CompareView } from './ui/compare.js';
+import { QuizGroupsView } from './ui/groups.js';
 
 const views = {
   edit: document.getElementById('view-edit'),
   compare: document.getElementById('view-compare'),
+  groups: document.getElementById('view-groups'),
   help: document.getElementById('view-help'),
 };
 
 const editor = new EditorView(views.edit);
+new QuizGroupsView(views.groups);
 const compare = new CompareView(views.compare, {
   openInEditor: async (pkg) => {
     show('edit');
@@ -22,7 +25,7 @@ function show(name) {
 }
 
 for (const b of document.querySelectorAll('[data-view]')) b.addEventListener('click', () => show(b.dataset.view));
-show(['edit', 'compare', 'help'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'edit');
+show(['edit', 'compare', 'groups', 'help'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'edit');
 
 // Edits are saved in the browser as they happen (autosave.js). Write anything
 // still pending when the page is hidden, and only warn on leaving when the
