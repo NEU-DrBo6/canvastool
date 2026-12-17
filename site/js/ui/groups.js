@@ -23,7 +23,7 @@ const byText = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitiv
 function loadGroups() {
   try { return normalizeGroups(JSON.parse(localStorage.getItem(STORE) || 'null')); } catch { return emptyGroups(); }
 }
-function readMode() { try { return localStorage.getItem(MODE_KEY) === 'q' ? 'q' : 'full'; } catch { return 'full'; } }
+function readMode() { try { const v = localStorage.getItem(MODE_KEY); return v === 'q' || v === 'cal' ? v : 'full'; } catch { return 'full'; } }
 function writeMode(v) { try { localStorage.setItem(MODE_KEY, v); } catch { /* private mode */ } }
 
 // A group roster has a group column and no question columns.
@@ -183,7 +183,6 @@ export class QuizGroupsView {
             ' (under Related Items) → ', h('strong', {}, 'Student Analysis'), '. Download one for every date you want to compare.'),
           h('li', {}, h('strong', {}, 'Groups: '), 'People → select the group set’s tab → the three dots (⋮) next to the ',
             h('strong', {}, '+ Import'), ' and ', h('strong', {}, '+ Group'), ' buttons → ', h('strong', {}, 'Download Group Category Roster CSV'), '.')),
-        h('p', {}, 'No group export? Create groups here and assign the students yourself.'),
         h('p', { class: 'muted small' }, 'The files are read in your browser and never uploaded. Results are forgotten when you close the tab; '
           + 'the groups are remembered in this browser until you clear them.')),
       dropZone({
@@ -435,7 +434,7 @@ export class QuizGroupsView {
 
     // Toolbar: view, attempts, search, returning questions.
     const seg = h('div', { class: 'seg', role: 'tablist', 'aria-label': 'View' },
-      [['full', 'Full questions'], ['q', 'Q view']].map(([m, label]) => h('button', {
+      [['full', 'Full questions'], ['q', 'Q view'], ['cal', 'Calendar']].map(([m, label]) => h('button', {
         type: 'button', role: 'tab', class: 'seg-btn', 'aria-selected': String(this.mode === m),
         onclick: () => { this.mode = m; writeMode(m); this.renderPane(); },
       }, label)));
@@ -481,9 +480,106 @@ export class QuizGroupsView {
     }
     if (!list.length) { pane.append(h('p', { class: 'muted' }, q ? 'No question or answer matches the search.' : 'No questions to show.')); return; }
 
-    const ctx = { roster, shown, ids, answers, results, q, numberOf: new Map(questions.map((qn, i) => [qn.key, i + 1])) };
+    const ctx = { roster, shown, ids, answers, results, q, byStudent, numberOf: new Map(questions.map((qn, i) => [qn.key, i + 1])) };
     if (this.mode === 'q') this.renderQView(pane, list, ctx);
+    else if (this.mode === 'cal') this.renderCalendar(pane, list, ctx);
     else this.renderFull(pane, list, ctx);
+  }
+
+  // Calendar: each checked file on its median submission date, and per day
+  // how many of the group's students submitted. Clicking a file shows that
+  // file's answers; clicking a day shows the answers submitted that day.
+  renderCalendar(pane, list, ctx) {
+    const { shown, ids, roster, byStudent } = ctx;
+    const pad = (n) => String(n).padStart(2, '0');
+    const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const push = (m, k, v) => { if (!m.has(k)) m.set(k, []); m.get(k).push(v); };
+    // Every attempt by the group's students, by the local day it was submitted.
+    const subs = new Map();
+    for (const x of shown) {
+      const by = byStudent.get(x.report.key);
+      for (const id of ids) {
+        const tries = by.get(id) || [];
+        tries.forEach((a, i) => {
+          const d = parseSubmitted(a.submitted);
+          if (d) push(subs, dayKey(d), { x, id, a: { ...a, attemptNo: i + 1, attemptCount: tries.length } });
+        });
+      }
+    }
+    const fileDays = new Map();
+    for (const x of shown) if (x.report.date) push(fileDays, dayKey(x.report.date), x);
+
+    // What is selected: a file, or a day. Default: the latest file.
+    let sel = this.calSel;
+    const ok = sel && (sel.type === 'file' ? shown.some((x) => x.report.key === sel.key) : subs.has(sel.day));
+    if (!ok) sel = this.calSel = { type: 'file', key: shown[shown.length - 1].report.key };
+    const select = (v) => { this.calSel = v; this.renderPane(); };
+
+    const days = [...new Set([...subs.keys(), ...fileDays.keys()])].sort();
+    if (days.length) {
+      const [y0, m0] = days[0].split('-').map(Number);
+      const [y1, m1] = days[days.length - 1].split('-').map(Number);
+      const weekdays = [...Array(7)].map((_, i) => new Date(2023, 0, 1 + i).toLocaleDateString(undefined, { weekday: 'short' }));
+      const months = h('div', { class: 'qg-cal' });
+      for (let y = y0, m = m0; y < y1 || (y === y1 && m <= m1); m === 12 ? (y++, m = 1) : m++) {
+        const first = new Date(y, m - 1, 1);
+        const cells = [];
+        for (let i = 0; i < first.getDay(); i++) cells.push(h('div', { class: 'qg-cal-cell qg-cal-empty' }));
+        for (let d = 1; d <= new Date(y, m, 0).getDate(); d++) {
+          const k = `${y}-${pad(m)}-${pad(d)}`;
+          const files = fileDays.get(k) || [];
+          const here = subs.get(k) || [];
+          const students = new Set(here.map((e) => e.id)).size;
+          const selected = sel.type === 'day' ? sel.day === k : files.some((x) => x.report.key === sel.key);
+          const cell = h(here.length ? 'button' : 'div', {
+            type: here.length ? 'button' : null,
+            class: 'qg-cal-cell' + (here.length ? ' qg-cal-has' : '') + (files.length ? ' qg-cal-file' : '') + (selected ? ' qg-cal-sel' : ''),
+            title: here.length ? `${students} student${students === 1 ? '' : 's'} of this group submitted on this day. Click to see those answers.` : null,
+            onclick: here.length ? () => select({ type: 'day', day: k }) : null,
+          }, h('span', { class: 'qg-cal-num' }, String(d)),
+          files.map((x) => h('span', {
+            class: 'qg-cal-chip' + (sel.type === 'file' && sel.key === x.report.key ? ' on' : ''), role: 'button', tabindex: '0',
+            title: `${x.report.fileName}\nMedian submission date of this file. Click to see its answers.`,
+            onclick: (e) => { e.stopPropagation(); select({ type: 'file', key: x.report.key }); },
+            onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); select({ type: 'file', key: x.report.key }); } },
+          }, files.length > 1 ? `File ${files.indexOf(x) + 1}` : 'File')),
+          students ? h('span', { class: 'qg-cal-count' }, `${students} submitted`) : null);
+          cells.push(cell);
+        }
+        months.append(h('div', { class: 'qg-cal-month' },
+          h('div', { class: 'qg-cal-title' }, first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })),
+          h('div', { class: 'qg-cal-grid' }, weekdays.map((w) => h('div', { class: 'qg-cal-wd' }, w)), cells)));
+      }
+      pane.append(months, h('p', { class: 'muted small' }, 'A “File” label marks the median submission date of a file: click it to see that file’s answers. '
+        + 'A day with “submitted” shows how many of this group’s students submitted then: click the day to see what they submitted.'));
+    } else {
+      pane.append(h('p', { class: 'muted small' }, 'The checked files have no submission dates, so there is nothing to put on the calendar.'));
+    }
+
+    // The answers for the selection.
+    if (sel.type === 'file') {
+      const x = shown.find((r) => r.report.key === sel.key);
+      const qs = list.filter((qn) => qn.at.has(x.report.key));
+      pane.append(h('h3', { class: 'section-head' }, `File of ${x.label}`), h('p', { class: 'muted small', title: x.report.fileName }, 'Median submission date. Hover for the file name.'));
+      if (qs.length) this.renderFull(pane, qs, { ...ctx, shown: [x] });
+      else pane.append(h('p', { class: 'muted' }, 'No questions of this file match the filters.'));
+    } else {
+      const here = subs.get(sel.day);
+      const [yy, mm, dd] = sel.day.split('-').map(Number);
+      const who = ids.filter((id) => here.some((e) => e.id === id));
+      const files = shown.filter((x) => here.some((e) => e.x === x));
+      const answers = (qn, x, id) => {
+        const i = qn.at.get(x.report.key);
+        const mine = here.filter((e) => e.x === x && e.id === id);
+        if (i === undefined || !mine.length) return null;
+        return mine.map(({ a }) => ({ ...a.answers[i], attemptNo: a.attemptNo, attemptCount: a.attemptCount, submitted: a.submitted }));
+      };
+      const qs = list.filter((qn) => files.some((x) => qn.at.has(x.report.key)));
+      pane.append(h('h3', { class: 'section-head' }, `Submitted on ${longDate(new Date(yy, mm - 1, dd))}`),
+        h('p', { class: 'muted small' }, `${who.map((id) => this.nameOf(id, roster)).join(', ')} · every attempt made that day`));
+      if (qs.length) this.renderFull(pane, qs, { ...ctx, shown: files, ids: who, answers });
+      else pane.append(h('p', { class: 'muted' }, 'No questions match the filters.'));
+    }
   }
 
   // Points chip, with the change since the answer before (previous date or attempt).

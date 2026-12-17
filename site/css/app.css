@@ -440,3 +440,20 @@ table.qg-qtable .num { text-align: right; white-space: nowrap; }
 .qg-clip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; margin-bottom: 3px; }
 .qg-questions { margin: 8px 0; padding-left: 30px; font-size: 14px; }
 .qg-questions li { margin-bottom: 6px; white-space: pre-wrap; }
+
+/* Quiz analysis: calendar */
+.qg-cal { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 8px; }
+.qg-cal-month { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; width: 100%; max-width: 460px; }
+.qg-cal-title { font-weight: 650; margin-bottom: 8px; }
+.qg-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
+.qg-cal-wd { font-size: 11px; font-weight: 650; color: var(--muted); text-align: center; padding-bottom: 2px; }
+.qg-cal-cell { min-height: 58px; border: 1px solid transparent; border-radius: 6px; padding: 3px 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font: inherit; text-align: left; background: #f6f7f9; color: var(--ink); }
+.qg-cal-empty { background: none; }
+.qg-cal-num { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+button.qg-cal-cell { cursor: pointer; background: #eef4fb; border-color: #d5e3f3; }
+button.qg-cal-cell:hover { border-color: #9cc1ea; }
+.qg-cal-has .qg-cal-num { color: var(--ink); font-weight: 650; }
+.qg-cal-sel, button.qg-cal-sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.qg-cal-chip { font-size: 11px; font-weight: 650; padding: 1px 6px; border-radius: 999px; background: #1f2933; color: #fff; cursor: pointer; }
+.qg-cal-chip.on { background: var(--accent); }
+.qg-cal-count { font-size: 11px; color: #234c8c; }
