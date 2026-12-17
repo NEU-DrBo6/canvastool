@@ -10,7 +10,7 @@
 import { h, clear, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { confirmDialog } from './widgets.js';
 import {
-  parseCsv, parseStudentAnalysis, attemptsByStudent, lineUp, parseSubmitted,
+  parseCsv, parseStudentAnalysis, attemptsByStudent, lineUp, parseSubmitted, linkParts,
   emptyGroups, normalizeGroups, parseGroupCsv, groupsToCsv,
 } from '../quizresults.js';
 
@@ -54,6 +54,14 @@ function pick(list, policy) {
     return [tag(list[i], i)];
   }
   return [tag(list[list.length - 1], list.length - 1)];
+}
+
+// Answer text with http(s) addresses as links (new tab) and search matches
+// marked. Other text stays text, so nothing a student wrote can run.
+function answerNodes(text, q) {
+  return linkParts(text).map((p) => (p.url
+    ? h('a', { href: p.url, target: '_blank', rel: 'noopener noreferrer', class: 'qg-link', title: p.url, onclick: (e) => { if (e) e.stopPropagation(); } }, highlight(p.url, q))
+    : highlight(p.text, q)));
 }
 
 // Text with every case-insensitive match of q wrapped in <mark>.
@@ -394,8 +402,8 @@ export class QuizGroupsView {
 
     // One checkbox per uploaded file, labelled with its median submission date
     // (which also orders them). Each student's answers sit in their file's
-    // column, whatever day they submitted.
-    pane.append(h('div', { class: 'qg-dates', role: 'group', 'aria-label': 'Files' },
+    // column, whatever day they submitted. Placed below the hint, further down.
+    const filesBar = h('div', { class: 'qg-dates', role: 'group', 'aria-label': 'Files' },
       h('span', { class: 'qg-dates-label', title: 'One checkbox per uploaded file, labelled and ordered by its median submission date. Hover a file for its name.' }, 'Files'),
       h('span', { class: 'qg-dates-all' },
         h('button', { type: 'button', class: 'linklike small', disabled: this.checked.size === all.length, onclick: () => { for (const x of all) this.checked.add(x.report.key); this.renderPane(); } }, 'All'),
@@ -410,14 +418,14 @@ export class QuizGroupsView {
         return h('span', { class: 'qg-date' + (this.checked.has(r.key) ? ' on' : '') },
           h('label', { title: tip }, box, ' ', label),
           h('button', { type: 'button', class: 'qg-date-x', title: `Remove ${r.fileName}`, 'aria-label': `Remove ${label}`, onclick: () => this.removeReport(r.key) }, '×'));
-      })));
+      }));
 
     if (!this.selected) {
-      pane.append(h('p', { class: 'note' }, 'No groups yet. Import the Group Category Roster CSV, or choose Edit groups in the sidebar.'));
+      pane.append(filesBar, h('p', { class: 'note' }, 'No groups yet. Import the Group Category Roster CSV, or choose Edit groups in the sidebar.'));
       return;
     }
     if (!shown.length) {
-      pane.append(h('p', { class: 'note' }, 'Tick at least one file above.'));
+      pane.append(h('h2', { class: 'item-title' }, this.selected), filesBar, h('p', { class: 'note' }, 'Tick at least one file above.'));
       return;
     }
 
@@ -451,25 +459,25 @@ export class QuizGroupsView {
     });
     const ret = h('input', { type: 'checkbox', checked: this.onlyReturning, disabled: !returning });
     ret.addEventListener('change', () => { this.onlyReturning = ret.checked; this.renderPane(); });
-    pane.append(h('div', { class: 'qg-toolbar' }, seg,
+    const toolbar = h('div', { class: 'qg-toolbar' }, seg,
       h('label', { class: 'small qg-check', title: multiAttempt ? 'Which attempt to show when a student made several' : 'Nobody in this group made more than one attempt' }, 'Show: ', attempt),
       search,
-      shown.length > 1 ? h('label', { class: 'small qg-check', title: 'Questions asked on more than one of the checked dates' }, ret, ` Only returning questions (${returning})`) : null));
+      shown.length > 1 ? h('label', { class: 'small qg-check', title: 'Questions asked on more than one of the checked files' }, ret, ` Only returning questions (${returning})`) : null);
 
+    // Order: group, summary, hint, then the filters (files and toolbar), then the answers.
     const absent = ids.filter((id) => ![...byStudent.values()].some((m) => m.has(id)));
     pane.append(h('h2', { class: 'item-title' }, this.selected),
       h('p', { class: 'muted small' }, `${ids.length} student${ids.length === 1 ? '' : 's'} · ${questions.length} question${questions.length === 1 ? '' : 's'}`
         + (shown.length > 1 ? ` · ${shown.length} files, ${returning} returning question${returning === 1 ? '' : 's'}` : ` · ${shown[0].label}`)
         + (multiAttempt ? ' · some students made several attempts' : '')
         + (absent.length ? ` · no results in these files for ${absent.map((id) => this.nameOf(id, roster)).join(', ')}` : '')));
-    if (this.mode !== 'cal') {
-      pane.append(h('p', { class: 'note qg-median' },
-        shown.length > 1 ? 'Each column is one file. ' : 'The date is the file’s. ',
-        'A file is labelled with its ', h('strong', {}, 'median submission date'),
-        ': half of its answers were submitted on or before that day and half on or after. Students submit on different days, so the median stands for the file as a whole. '
-        + 'Every student’s answer sits in their file’s column, whatever day they submitted. Hover a date for the file name and the full range of submission dates, '
-        + 'and hover an answer to see when it was submitted.'));
-    }
+    pane.append(h('p', { class: 'note qg-median' },
+      this.mode === 'cal' ? 'Each file sits on the calendar at its date. ' : shown.length > 1 ? 'Each column is one file. ' : 'The date is the file’s. ',
+      'A file is labelled with its ', h('strong', {}, 'median submission date'),
+      ': half of its answers were submitted on or before that day and half on or after. Students submit on different days, so the median stands for the file as a whole. '
+      + 'Every student’s answer sits in their file’s column, whatever day they submitted. Hover a date for the file name and the full range of submission dates, '
+      + 'and hover an answer to see when it was submitted.'),
+    filesBar, toolbar);
     if (!ids.length) { pane.append(h('p', { class: 'muted' }, 'This group has no students yet.')); return; }
 
     // The attempts that count for student id on report x: [] when none.
@@ -543,7 +551,7 @@ export class QuizGroupsView {
           h('div', { class: 'qg-cal-title' }, first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })),
           h('div', { class: 'qg-cal-grid' }, weekdays.map((w) => h('div', { class: 'qg-cal-wd' }, w)), cells)));
       }
-      pane.append(months, h('p', { class: 'muted small' }, 'Each file sits on its median submission date. Click a date to see that file’s answers; hover it for the file name.'));
+      pane.append(months, h('p', { class: 'muted small' }, 'Click a date to see that file’s answers.'));
     } else {
       pane.append(h('p', { class: 'muted small' }, 'The checked files have no submission dates, so there is nothing to put on the calendar.'));
     }
@@ -594,7 +602,7 @@ export class QuizGroupsView {
             return h('td', {}, list.map((a) => {
               const same = prev && a.text && prev.text === a.text;
               const block = h('div', { class: 'qg-ans', title: submittedText(a) || null },
-                a.text ? h('div', { class: 'qg-text' }, highlight(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
+                a.text ? h('div', { class: 'qg-text' }, answerNodes(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
                 h('div', { class: 'qg-foot' }, this.attemptTag(a), this.pointsChip(a, qn.max, prev),
                   a.text && words(a.text) > 3 ? h('span', { class: 'muted small' }, `${words(a.text)} words`) : null,
                   same ? h('span', { class: 'muted small', title: 'Exactly the same answer as the one before' }, 'same as before') : null));
@@ -634,7 +642,7 @@ export class QuizGroupsView {
             .filter(Boolean).join('\n')).join('\n\n');
           return h('td', { class: 'qg-qcell', title: full }, as.map((a) => {
             const el = h('div', { class: 'qg-qans' }, this.attemptTag(a),
-              a.text ? h('div', { class: 'qg-clip' }, highlight(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
+              a.text ? h('div', { class: 'qg-clip' }, answerNodes(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
               this.pointsChip(a, qn.max, prev));
             prev = a;
             return el;

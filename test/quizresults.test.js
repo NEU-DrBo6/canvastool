@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseCsv, parseStudentAnalysis, quizTitleFromFileName, keptResults, stats,
-  answerText, parseSubmitted, attemptsByStudent, lineUp,
+  answerText, parseSubmitted, attemptsByStudent, lineUp, linkParts,
   normalizeGroups, parseGroupCsv, groupsToCsv,
 } from '../site/js/quizresults.js';
 
@@ -56,6 +56,19 @@ test('open answers: HTML and entities become plain text with line breaks', () =>
   assert.equal(answerText('Line one<br>Line&nbsp;two<script>x()</script>'), 'Line one\nLine two');
   assert.equal(answerText('  plain\r\n\r\n\r\n\r\ntext  '), 'plain\n\ntext');
   assert.equal(answerText('3 < 4 and 5 > 2'), '3 < 4 and 5 > 2', 'a lone < is not a tag');
+});
+
+test('links: http(s) addresses are found; HTML links keep their address', () => {
+  assert.deepEqual(linkParts('See https://example.org/a?b=1. Or (http://x.io/y).'), [
+    { text: 'See ' }, { url: 'https://example.org/a?b=1' }, { text: '. Or (' }, { url: 'http://x.io/y' }, { text: ').' }]);
+  assert.deepEqual(linkParts('Wiki https://en.wikipedia.org/wiki/Foo_(bar) done'), [
+    { text: 'Wiki ' }, { url: 'https://en.wikipedia.org/wiki/Foo_(bar)' }, { text: ' done' }], 'balanced brackets stay');
+  assert.deepEqual(linkParts('javascript:alert(1) ftp://x.org www.x.org'), [{ text: 'javascript:alert(1) ftp://x.org www.x.org' }], 'only http and https');
+  assert.deepEqual(linkParts(''), []);
+
+  assert.equal(answerText('<p>Play <a href="https://x.org/game">my game</a> now</p>'), 'Play my game (https://x.org/game) now');
+  assert.equal(answerText('<a href="https://x.org">https://x.org</a>'), 'https://x.org', 'no repeat when the words are the address');
+  assert.equal(answerText('<a href="javascript:alert(1)">click</a>'), 'click', 'other links keep only their words');
 });
 
 // A survey: open questions, no points columns and no score.

@@ -37,12 +37,18 @@ const num = (v) => {
 
 // Answers to open questions can hold HTML (essay answers) or plain text with
 // line breaks. Returns plain text with paragraphs, line breaks and list
-// items kept as line breaks; never HTML.
+// items kept as line breaks; never HTML. A link on words keeps its address:
+// <a href="https://x.org">my game</a> becomes "my game (https://x.org)".
 export function answerText(s) {
   if (!s) return '';
   let t = String(s);
   if (/<\/?[a-z][^>]*>/i.test(t)) {
     t = t.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<a\b[^>]*?\bhref\s*=\s*(["'])\s*(https?:\/\/[^"']+?)\s*\1[^>]*>([\s\S]*?)<\/a>/gi, (m, quote, href, inner) => {
+        const words = inner.replace(/<[^>]+>/g, '').trim();
+        const url = decodeEntities(href);
+        return !words || decodeEntities(words) === url ? href : `${words} (${href})`;
+      })
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<li[^>]*>/gi, '\n• ')
       .replace(/<\/(p|div|h[1-6]|tr|blockquote|pre|ul|ol)>/gi, '\n')
@@ -54,6 +60,28 @@ export function answerText(s) {
     .replace(/ *\n */g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+// Splits answer text into plain text and web addresses, for showing links:
+// [{ text }, { url }, …]. Only http and https addresses count. Punctuation
+// at the end ("see https://x.org." or "(https://x.org)") is not part of it.
+export function linkParts(text) {
+  const out = [];
+  const re = /https?:\/\/[^\s<>"'`]+/gi;
+  let last = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    let url = m[0];
+    while (/[.,;:!?'"\]]$/.test(url) || (url.endsWith(')') && (url.match(/\(/g) || []).length < (url.match(/\)/g) || []).length)) url = url.slice(0, -1);
+    let ok = false;
+    try { ok = /^https?:$/.test(new URL(url).protocol); } catch { ok = false; }
+    if (!ok) continue;
+    if (m.index > last) out.push({ text: text.slice(last, m.index) });
+    out.push({ url });
+    last = m.index + url.length;
+    re.lastIndex = last;
+  }
+  if (last < text.length) out.push({ text: text.slice(last) });
+  return out;
 }
 
 // "2026-10-19 18:43:10 UTC" (or ISO) -> Date, or null.
