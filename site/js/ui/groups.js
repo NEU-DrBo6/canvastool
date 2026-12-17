@@ -10,7 +10,7 @@
 import { h, clear, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { confirmDialog } from './widgets.js';
 import {
-  parseCsv, parseStudentAnalysis, attemptsByStudent, lineUp,
+  parseCsv, parseStudentAnalysis, attemptsByStudent, lineUp, parseSubmitted,
   emptyGroups, normalizeGroups, parseGroupCsv, groupsToCsv,
 } from '../quizresults.js';
 
@@ -37,6 +37,11 @@ const band = (v) => (v === null || v === undefined ? 'na' : v >= 0.8 ? 'hi' : v 
 const words = (t) => (t ? t.split(/\s+/).filter(Boolean).length : 0);
 const longDate = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 const shortDate = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+// "Submitted Oct 18, 2026, 6:40 PM" for an answer, or ''.
+function submittedText(a) {
+  const d = a && parseSubmitted(a.submitted);
+  return d ? `Submitted ${d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}` : '';
+}
 
 // The attempts that count, from a student's attempts (first to last).
 function pick(list, policy) {
@@ -99,13 +104,20 @@ export class QuizGroupsView {
   // Reports in date order, with a label for each date checkbox and column.
   reports() {
     const { reports } = lineUp(this.quizzes);
-    const labels = reports.map((r) => (r.date ? longDate(r.date) : r.title));
-    const shorts = reports.map((r) => (r.date ? shortDate(r.date) : r.title));
-    return reports.map((r, i) => {
-      // Two reports from the same day: tell them apart by title.
-      const dup = labels.filter((l) => l === labels[i]).length > 1;
-      return { report: r, label: dup ? `${labels[i]} · ${r.title}` : labels[i], short: dup ? `${shorts[i]} · ${r.title}` : shorts[i] };
-    });
+    const time = (d) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    // Labels show only dates (file names are in the tooltip). Two reports from
+    // the same day get their time; if that is the same too, a number.
+    const make = (fmt) => {
+      const base = reports.map((r) => (r.date ? fmt(r.date) : 'No date'));
+      const withTime = reports.map((r, i) => (base.filter((b) => b === base[i]).length > 1 && r.date ? `${base[i]}, ${time(r.date)}` : base[i]));
+      return withTime.map((l, i) => {
+        const same = withTime.map((x, j) => (x === l ? j : -1)).filter((j) => j >= 0);
+        return same.length > 1 ? `${l} (${same.indexOf(i) + 1})` : l;
+      });
+    };
+    const labels = make(longDate);
+    const shorts = make(shortDate);
+    return reports.map((r, i) => ({ report: r, label: labels[i], short: shorts[i] }));
   }
 
   async addFiles(files) {
@@ -381,9 +393,11 @@ export class QuizGroupsView {
     const all = this.reports();
     const shown = all.filter((x) => this.checked.has(x.report.key));
 
-    // The date checkboxes.
-    pane.append(h('div', { class: 'qg-dates', role: 'group', 'aria-label': 'Results from' },
-      h('span', { class: 'qg-dates-label' }, 'Results from'),
+    // One checkbox per uploaded file, labelled with its median submission date
+    // (which also orders them). Each student's answers sit in their file's
+    // column, whatever day they submitted.
+    pane.append(h('div', { class: 'qg-dates', role: 'group', 'aria-label': 'Files' },
+      h('span', { class: 'qg-dates-label', title: 'One checkbox per uploaded file, labelled and ordered by its median submission date. Hover a file for its name.' }, 'Files'),
       h('span', { class: 'qg-dates-all' },
         h('button', { type: 'button', class: 'linklike small', disabled: this.checked.size === all.length, onclick: () => { for (const x of all) this.checked.add(x.report.key); this.renderPane(); } }, 'All'),
         ' · ',
@@ -391,9 +405,11 @@ export class QuizGroupsView {
       all.map(({ report: r, label }) => {
         const box = h('input', { type: 'checkbox', checked: this.checked.has(r.key) });
         box.addEventListener('change', () => { if (box.checked) this.checked.add(r.key); else this.checked.delete(r.key); this.renderPane(); });
-        const range = r.first && r.last && longDate(r.first) !== longDate(r.last) ? ` (submitted ${longDate(r.first)} – ${longDate(r.last)})` : '';
+        const tip = [r.fileName,
+          r.date ? `Median submission: ${longDate(r.date)}` : 'No submission dates in this file',
+          r.first && r.last && longDate(r.first) !== longDate(r.last) ? `Submitted ${longDate(r.first)} – ${longDate(r.last)}` : null].filter(Boolean).join('\n');
         return h('span', { class: 'qg-date' + (this.checked.has(r.key) ? ' on' : '') },
-          h('label', { title: `${r.title}${range}\n${r.fileName}` }, box, ' ', label),
+          h('label', { title: tip }, box, ' ', label),
           h('button', { type: 'button', class: 'qg-date-x', title: `Remove ${r.fileName}`, 'aria-label': `Remove ${label}`, onclick: () => this.removeReport(r.key) }, '×'));
       })));
 
@@ -402,7 +418,7 @@ export class QuizGroupsView {
       return;
     }
     if (!shown.length) {
-      pane.append(h('p', { class: 'note' }, 'Tick at least one date above.'));
+      pane.append(h('p', { class: 'note' }, 'Tick at least one file above.'));
       return;
     }
 
@@ -456,7 +472,7 @@ export class QuizGroupsView {
       const i = qn.at.get(x.report.key);
       const rs = results(x, id);
       if (i === undefined || !rs.length) return null;
-      return rs.map((r) => ({ ...r.answers[i], attemptNo: r.attemptNo, attemptCount: r.attemptCount }));
+      return rs.map((r) => ({ ...r.answers[i], attemptNo: r.attemptNo, attemptCount: r.attemptCount, submitted: r.submitted }));
     };
     let list = this.onlyReturning ? questions.filter((qn) => qn.dates > 1) : questions;
     if (q) {
@@ -500,7 +516,7 @@ export class QuizGroupsView {
             : h('span', { class: 'muted small' }, `Only ${shown.find((x) => qn.at.has(x.report.key)).short}`)) : null)));
       const cols = shown.filter((x) => qn.at.has(x.report.key));
       const table = h('table', { class: 'qg-answers' + (cols.length > 1 ? ' qg-multi' : ''), style: `--cols:${cols.length}` },
-        cols.length > 1 ? h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Student'), cols.map((x) => h('th', { scope: 'col' }, x.short)))) : null,
+        cols.length > 1 ? h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Student'), cols.map((x) => h('th', { scope: 'col', title: x.report.fileName }, x.short)))) : null,
         h('tbody', {}, ids.map((id) => {
           let prev = null;
           return h('tr', { class: id === this.focusStudent ? 'qg-focus' : null }, h('th', { scope: 'row' }, this.nameOf(id, roster)), cols.map((x) => {
@@ -508,7 +524,7 @@ export class QuizGroupsView {
             if (!list) return h('td', {}, h('span', { class: 'muted small' }, 'No result'));
             return h('td', {}, list.map((a) => {
               const same = prev && a.text && prev.text === a.text;
-              const block = h('div', { class: 'qg-ans' },
+              const block = h('div', { class: 'qg-ans', title: submittedText(a) || null },
                 a.text ? h('div', { class: 'qg-text' }, highlight(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
                 h('div', { class: 'qg-foot' }, this.attemptTag(a), this.pointsChip(a, qn.max, prev),
                   a.text && words(a.text) > 3 ? h('span', { class: 'muted small' }, `${words(a.text)} words`) : null,
@@ -537,15 +553,16 @@ export class QuizGroupsView {
       list.map((qn) => h('th', { scope: 'colgroup', colspan: String(colsOf(qn).length), class: 'qg-qcol' + (qn.dates > 1 && multi ? ' qg-ret' : ''), title: qn.text },
         h('button', { type: 'button', class: 'linklike', onclick: () => open(qn) }, `Q${numberOf.get(qn.key)}`))),
       graded ? h('th', { scope: 'colgroup', colspan: String(shown.length), class: 'num' }, 'Score') : null);
-    const head2 = multi ? h('tr', {}, list.flatMap((qn) => colsOf(qn).map((x) => h('th', { scope: 'col', class: 'qg-sub' }, x.short))),
-      graded ? shown.map((x) => h('th', { scope: 'col', class: 'qg-sub num' }, x.short)) : null) : null;
+    const head2 = multi ? h('tr', {}, list.flatMap((qn) => colsOf(qn).map((x) => h('th', { scope: 'col', class: 'qg-sub', title: x.report.fileName }, x.short))),
+      graded ? shown.map((x) => h('th', { scope: 'col', class: 'qg-sub num', title: x.report.fileName }, x.short)) : null) : null;
     const body = ids.map((id) => h('tr', { class: id === this.focusStudent ? 'qg-focus' : null }, h('th', { scope: 'row' }, this.nameOf(id, roster)),
       list.flatMap((qn) => {
         let prev = null;
         return colsOf(qn).map((x) => {
           const as = answers(qn, x, id);
           if (!as) return h('td', { class: 'qg-qcell' }, h('span', { class: 'muted' }, '—'));
-          const full = as.map((a) => (a.attemptCount > 1 ? `Attempt ${a.attemptNo}/${a.attemptCount}: ` : '') + (a.text || 'No answer')).join('\n\n');
+          const full = as.map((a) => [(a.attemptCount > 1 ? `Attempt ${a.attemptNo}/${a.attemptCount}. ` : '') + submittedText(a), a.text || 'No answer']
+            .filter(Boolean).join('\n')).join('\n\n');
           return h('td', { class: 'qg-qcell', title: full }, as.map((a) => {
             const el = h('div', { class: 'qg-qans' }, this.attemptTag(a),
               a.text ? h('div', { class: 'qg-clip' }, highlight(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
