@@ -442,17 +442,18 @@ table.qg-qtable .num { text-align: right; white-space: nowrap; }
 .qg-questions li { margin-bottom: 6px; white-space: pre-wrap; }
 
 /* Quiz analysis: calendar */
-.qg-cal { display: flex; flex-wrap: wrap; gap: 18px; margin-bottom: 8px; }
-.qg-cal-month { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; width: 100%; max-width: 460px; }
-.qg-cal-title { font-weight: 650; margin-bottom: 8px; }
-.qg-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; }
-.qg-cal-wd { font-size: 11px; font-weight: 650; color: var(--muted); text-align: center; padding-bottom: 2px; }
-.qg-cal-cell { min-height: 58px; border: 1px solid transparent; border-radius: 6px; padding: 3px 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font: inherit; text-align: left; background: #f6f7f9; color: var(--ink); }
+/* All months on one line: they share the width (up to 260px each) and shrink to fit. */
+.qg-cal { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 260px); gap: 10px; margin-bottom: 6px; }
+.qg-cal-month { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 8px; min-width: 0; }
+.qg-cal-title { font-weight: 650; font-size: 13px; margin-bottom: 4px; }
+.qg-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.qg-cal-wd { font-size: 10px; font-weight: 650; color: var(--muted); text-align: center; padding-bottom: 2px; overflow: hidden; white-space: nowrap; }
+.qg-cal-cell { min-width: 0; min-height: 30px; border: 1px solid transparent; border-radius: 5px; padding: 2px 3px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 1px; font: inherit; text-align: left; background: #f6f7f9; color: var(--ink); }
 .qg-cal-empty { background: none; }
-.qg-cal-num { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.qg-cal-num { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 button.qg-cal-cell { cursor: pointer; background: #eef4fb; border-color: #d5e3f3; }
 button.qg-cal-cell:hover { border-color: #9cc1ea; }
 .qg-cal-has .qg-cal-num { color: var(--ink); font-weight: 650; }
 .qg-cal-sel, button.qg-cal-sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-.qg-cal-chip { font-size: 11px; font-weight: 650; padding: 1px 6px; border-radius: 999px; background: #1f2933; color: #fff; cursor: pointer; }
+.qg-cal-chip { font-size: 9px; font-weight: 650; line-height: 1.3; padding: 0 3px; max-width: 100%; overflow: hidden; text-overflow: clip; white-space: nowrap; border-radius: 999px; background: #1f2933; color: #fff; cursor: pointer; }
 .qg-cal-chip.on { background: var(--accent); }
