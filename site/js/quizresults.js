@@ -3,6 +3,8 @@
 // so they are defined in the browser (or imported from a CSV) and only the
 // student id -> group name mapping is kept, in localStorage.
 
+import { decodeEntities } from './util.js';
+
 // RFC 4180 CSV: quoted fields may hold commas, quotes ("") and line breaks.
 export function parseCsv(text) {
   const s = text.replace(/^﻿/, '');
@@ -33,6 +35,36 @@ const num = (v) => {
   return Number.isFinite(n) ? n : null;
 };
 
+// Answers to open questions can hold HTML (essay answers) or plain text with
+// line breaks. Returns plain text with paragraphs, line breaks and list
+// items kept as line breaks; never HTML.
+export function answerText(s) {
+  if (!s) return '';
+  let t = String(s);
+  if (/<\/?[a-z][^>]*>/i.test(t)) {
+    t = t.replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '\n• ')
+      .replace(/<\/(p|div|h[1-6]|tr|blockquote|pre|ul|ol)>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  }
+  return decodeEntities(t)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t ]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// "2026-10-19 18:43:10 UTC" (or ISO) -> Date, or null.
+export function parseSubmitted(s) {
+  if (!s) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(UTC|Z)?/.exec(s.trim());
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 // Canvas names the file "<quiz title> Quiz Student Analysis Report.csv" and
 // replaces characters such as quotes with "_".
 export function quizTitleFromFileName(name) {
@@ -53,16 +85,19 @@ export function parseStudentAnalysis(text, fileName = '') {
   const col = (name) => head.indexOf(name);
   const iName = col('name');
   const iId = col('id');
-  if (iName < 0 || iId < 0 || col('score') < 0) {
-    throw new Error('This does not look like a Canvas Student Analysis report (no name, id and score columns). '
+  if (iName < 0 || iId < 0 || !head.some((x) => /^\d+:/.test(x))) {
+    throw new Error('This does not look like a Canvas Student Analysis report (no name, id and question columns). '
       + 'In Canvas, open the quiz, choose Quiz Statistics and download the Student Analysis.');
   }
+  // A question's answer column may be followed by its points column (header:
+  // the maximum points). Surveys can leave the points column out.
   const questions = [];
-  for (let i = 0; i < head.length - 1; i++) {
+  for (let i = 0; i < head.length; i++) {
     const m = /^(\d+):\s*([\s\S]*)$/.exec(head[i]);
-    if (!m || num(head[i + 1]) === null) continue;
-    questions.push({ id: m[1], text: m[2].trim(), max: num(head[i + 1]), answerCol: i, pointsCol: i + 1 });
-    i++;
+    if (!m) continue;
+    const hasPoints = i + 1 < head.length && num(head[i + 1]) !== null && !/^\d+:/.test(head[i + 1]);
+    questions.push({ id: m[1], text: answerText(m[2]), max: hasPoints ? num(head[i + 1]) : null, answerCol: i, pointsCol: hasPoints ? i + 1 : -1 });
+    if (hasPoints) i++;
   }
   const at = (r, name) => { const i = col(name); return i < 0 ? '' : (r[i] ?? '').trim(); };
   const attempts = rows.slice(1).filter((r) => (r[iId] ?? '').trim()).map((r) => ({
@@ -72,12 +107,15 @@ export function parseStudentAnalysis(text, fileName = '') {
     section: at(r, 'section'),
     submitted: at(r, 'submitted'),
     attempt: num(at(r, 'attempt')),
-    answers: questions.map((q) => ({ text: (r[q.answerCol] ?? '').trim(), points: num(r[q.pointsCol]) })),
+    answers: questions.map((q) => ({ text: answerText(r[q.answerCol]), points: q.pointsCol < 0 ? null : num(r[q.pointsCol]) })),
     correct: num(at(r, 'n correct')),
     incorrect: num(at(r, 'n incorrect')),
     score: num(at(r, 'score')),
   }));
   const maxScore = questions.reduce((s, q) => s + (q.max || 0), 0);
+  // When the results are from: the middle submission (a survey can be
+  // answered over several days), and the first and last.
+  const times = attempts.map((a) => parseSubmitted(a.submitted)).filter(Boolean).sort((a, b) => a - b);
   return {
     key: fileName || 'quiz',
     title: quizTitleFromFileName(fileName),
@@ -85,24 +123,38 @@ export function parseStudentAnalysis(text, fileName = '') {
     questions: questions.map(({ id, text, max }) => ({ id, text, max })),
     attempts,
     maxScore,
+    date: times.length ? times[Math.floor((times.length - 1) / 2)] : null,
+    first: times[0] || null,
+    last: times[times.length - 1] || null,
   };
 }
 
-// One result per student. A report can list several attempts per student:
-// 'highest' keeps the best score (Canvas's default), 'latest' the last one.
-export function keptResults(quiz, policy = 'highest') {
+// Each student's attempts in a report, first to last (by attempt number,
+// then submission time).
+export function attemptsByStudent(quiz) {
   const by = new Map();
   for (const a of quiz.attempts) {
     const list = by.get(a.id) || [];
     list.push(a);
     by.set(a.id, list);
   }
+  for (const list of by.values()) {
+    list.sort((a, b) => (a.attempt ?? 0) - (b.attempt ?? 0) || a.submitted.localeCompare(b.submitted));
+  }
+  return by;
+}
+
+// One result per student. A report can list several attempts per student:
+// 'latest' keeps the last one (the default), 'first' the first one,
+// 'highest' the best score. Each result gets attemptCount (how many the
+// student made) and attemptNo (which one this is, 1-based).
+export function keptResults(quiz, policy = 'latest') {
   const out = new Map();
-  for (const [id, list] of by) {
-    const pick = policy === 'latest'
-      ? list.reduce((b, a) => ((a.attempt ?? 0) > (b.attempt ?? 0) || ((a.attempt ?? 0) === (b.attempt ?? 0) && a.submitted > b.submitted) ? a : b))
-      : list.reduce((b, a) => ((a.score ?? -Infinity) > (b.score ?? -Infinity) ? a : b));
-    out.set(id, { ...pick, attemptCount: list.length });
+  for (const [id, list] of attemptsByStudent(quiz)) {
+    let i = list.length - 1;
+    if (policy === 'first') i = 0;
+    else if (policy === 'highest') i = list.reduce((b, a, j) => ((a.score ?? -Infinity) > (list[b].score ?? -Infinity) ? j : b), 0);
+    out.set(id, { ...list[i], attemptCount: list.length, attemptNo: i + 1 });
   }
   return out;
 }
@@ -123,6 +175,35 @@ export function stats(results, questions) {
       return pts.length ? avg(pts) / q.max : null;
     }),
   };
+}
+
+// Lines up several reports (from different dates, or copies of the same
+// survey) question by question. Questions are matched on their text, so a
+// copied survey with new question ids still lines up; a question only in
+// some reports is blank in the others. Reports are ordered by date.
+// Returns { reports, questions: [{ key, text, max, at: Map(report key -> index) }] }.
+export function lineUp(quizzes) {
+  const reports = [...quizzes].sort((a, b) => (a.date ? a.date.getTime() : Infinity) - (b.date ? b.date.getTime() : Infinity) || a.key.localeCompare(b.key));
+  const questions = [];
+  const byKey = new Map();
+  for (const r of reports) {
+    const seen = new Set();
+    r.questions.forEach((q, i) => {
+      let key = q.text.toLowerCase().replace(/\s+/g, ' ').trim() || 'id:' + q.id;
+      // The same text twice in one report: keep them apart.
+      while (seen.has(key)) key += ' ·';
+      seen.add(key);
+      let entry = byKey.get(key);
+      if (!entry) {
+        entry = { key, text: q.text, max: q.max, at: new Map() };
+        byKey.set(key, entry);
+        questions.push(entry);
+      }
+      if (entry.max === null) entry.max = q.max;
+      entry.at.set(r.key, i);
+    });
+  }
+  return { reports, questions };
 }
 
 /* ---- groups ---- */

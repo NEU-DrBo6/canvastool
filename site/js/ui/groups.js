@@ -1,41 +1,83 @@
-// "Quiz Results by Group" view: Canvas Student Analysis reports, sorted by
-// groups that come from a Canvas group set export or are defined here.
+// "Quiz Results by Group" view: Canvas Student Analysis reports, one group at
+// a time. Groups come from a Canvas Group Category Roster CSV or are defined
+// here. Several reports (results from different dates, or weekly copies of a
+// survey) are shown side by side, question by question, so answers to a
+// returning question can be compared over time. When students made several
+// attempts, the last one counts unless another choice is made.
 // Reports are read in the browser and kept in memory only; the groups
 // (student id -> group name, and member names) are kept in localStorage.
 
 import { h, clear, toast, downloadBlob, dropZone, splitLayout } from './dom.js';
 import { confirmDialog } from './widgets.js';
 import {
-  parseCsv, parseStudentAnalysis, keptResults, stats,
+  parseCsv, parseStudentAnalysis, attemptsByStudent, lineUp,
   emptyGroups, normalizeGroups, parseGroupCsv, groupsToCsv,
 } from '../quizresults.js';
 
 const STORE = 'canvastool.quizGroups';
+const MODE_KEY = 'canvastool.quizGroupsMode';
 const UNASSIGNED = 'Not in a group';
+const ATTEMPTS = [['latest', 'Last attempt'], ['first', 'First attempt'], ['highest', 'Highest score'], ['all', 'All attempts']];
 const byText = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 
 function loadGroups() {
   try { return normalizeGroups(JSON.parse(localStorage.getItem(STORE) || 'null')); } catch { return emptyGroups(); }
 }
+function readMode() { try { return localStorage.getItem(MODE_KEY) === 'q' ? 'q' : 'full'; } catch { return 'full'; } }
+function writeMode(v) { try { localStorage.setItem(MODE_KEY, v); } catch { /* private mode */ } }
 
-// A group set export has a group column; a Student Analysis report does not.
+// A group roster has a group column and no question columns.
 function isGroupCsv(text) {
-  const head = (parseCsv(text.slice(0, 4000))[0] || []).map((x) => x.trim().toLowerCase());
-  return ['group_name', 'group', 'group name', 'team', 'team name'].some((n) => head.includes(n)) && !head.includes('score');
+  const head = (parseCsv(text.slice(0, 20000))[0] || []).map((x) => x.trim().toLowerCase());
+  return ['group_name', 'group', 'group name', 'team', 'team name'].some((n) => head.includes(n)) && !head.some((x) => /^\d+:/.test(x));
 }
 
-const pct = (v) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}%`);
 const fmt = (v) => (v === null || v === undefined ? '—' : String(Number.isInteger(v) ? v : +v.toFixed(2)));
 const band = (v) => (v === null || v === undefined ? 'na' : v >= 0.8 ? 'hi' : v >= 0.5 ? 'mid' : 'lo');
+const words = (t) => (t ? t.split(/\s+/).filter(Boolean).length : 0);
+const longDate = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const shortDate = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+// The attempts that count, from a student's attempts (first to last).
+function pick(list, policy) {
+  if (!list || !list.length) return [];
+  const tag = (a, i) => ({ ...a, attemptNo: i + 1, attemptCount: list.length });
+  if (policy === 'all') return list.map(tag);
+  if (policy === 'first') return [tag(list[0], 0)];
+  if (policy === 'highest') {
+    const i = list.reduce((b, a, j) => ((a.score ?? -Infinity) > (list[b].score ?? -Infinity) ? j : b), 0);
+    return [tag(list[i], i)];
+  }
+  return [tag(list[list.length - 1], list.length - 1)];
+}
+
+// Text with every case-insensitive match of q wrapped in <mark>.
+function highlight(text, q) {
+  if (!q) return text;
+  const out = [];
+  const lower = text.toLowerCase();
+  let i = 0;
+  for (let j = lower.indexOf(q, i); j >= 0; j = lower.indexOf(q, i)) {
+    if (j > i) out.push(text.slice(i, j));
+    out.push(h('mark', {}, text.slice(j, j + q.length)));
+    i = j + q.length;
+  }
+  out.push(text.slice(i));
+  return out;
+}
 
 export class QuizGroupsView {
   constructor(root) {
     this.root = root;
     this.quizzes = [];          // parsed reports, see parseStudentAnalysis
+    this.checked = new Set();   // keys of the reports shown (the date checkboxes)
     this.groups = loadGroups();
-    this.view = null;           // a quiz key, or 'all'
-    this.policy = 'highest';    // which attempt counts: 'highest' or 'latest'
-    this.sort = 'name';         // groups by 'name' or by 'avg' (best first)
+    this.selected = null;       // the group shown
+    this.mode = readMode();     // 'full' questions or compact 'q' view
+    this.attempt = 'latest';    // which attempts count, see ATTEMPTS
+    this.editing = false;       // the sidebar edits the groups
+    this.search = '';
+    this.onlyReturning = false;
     this.render();
   }
 
@@ -52,6 +94,18 @@ export class QuizGroupsView {
 
   nameOf(id, roster = this.roster()) { return roster.get(id) || this.groups.names[id] || id; }
 
+  // Reports in date order, with a label for each date checkbox and column.
+  reports() {
+    const { reports } = lineUp(this.quizzes);
+    const labels = reports.map((r) => (r.date ? longDate(r.date) : r.title));
+    const shorts = reports.map((r) => (r.date ? shortDate(r.date) : r.title));
+    return reports.map((r, i) => {
+      // Two reports from the same day: tell them apart by title.
+      const dup = labels.filter((l) => l === labels[i]).length > 1;
+      return { report: r, label: dup ? `${labels[i]} · ${r.title}` : labels[i], short: dup ? `${shorts[i]} · ${r.title}` : shorts[i] };
+    });
+  }
+
   async addFiles(files) {
     for (const f of files) {
       try {
@@ -61,13 +115,19 @@ export class QuizGroupsView {
           const quiz = parseStudentAnalysis(text, f.name);
           const i = this.quizzes.findIndex((q) => q.key === quiz.key);
           if (i >= 0) this.quizzes[i] = quiz; else this.quizzes.push(quiz);
-          this.view = quiz.key;
+          this.checked.add(quiz.key);
         }
       } catch (e) {
         console.error(e);
         toast(`${f.name}: ${e.message || e}`, 'error');
       }
     }
+    this.render();
+  }
+
+  removeReport(key) {
+    this.quizzes = this.quizzes.filter((q) => q.key !== key);
+    this.checked.delete(key);
     this.render();
   }
 
@@ -79,6 +139,7 @@ export class QuizGroupsView {
       if (!ok) return;
     }
     this.groups = normalizeGroups(res);
+    this.selected = null;
     this.save();
     toast(`Imported ${res.groups.length} groups from ${fileName}.`);
     if (res.unmatched.length) toast(`No student found for: ${res.unmatched.join(', ')}`, 'warn');
@@ -101,19 +162,19 @@ export class QuizGroupsView {
     this.root.append(h('div', { class: 'start start-compare' },
       h('div', { class: 'start-text' },
         h('h1', {}, 'Quiz results by group'),
-        h('p', {}, 'See how each group did on a quiz: every member’s score and points per question, and the group’s average next to the class.'),
-        h('p', {}, 'You need two CSV files from Canvas:'),
+        h('p', {}, 'Read a group’s answers question by question, and follow their progress: open the results of a quiz or survey from several dates and compare them side by side.'),
+        h('p', {}, 'You need two kinds of CSV file from Canvas:'),
         h('ol', { class: 'qg-steps' },
-          h('li', {}, h('strong', {}, 'Quiz results: '), 'Quizzes → select the quiz → ', h('strong', {}, 'Quiz Statistics'),
-            ' (under Related Items) → ', h('strong', {}, 'Student Analysis'), '. Add as many quizzes as you like.'),
+          h('li', {}, h('strong', {}, 'Quiz or survey results: '), 'Quizzes → select the quiz → ', h('strong', {}, 'Quiz Statistics'),
+            ' (under Related Items) → ', h('strong', {}, 'Student Analysis'), '. Download one for every date you want to compare.'),
           h('li', {}, h('strong', {}, 'Groups: '), 'People → select the group set’s tab → the three dots (⋮) next to the ',
             h('strong', {}, '+ Import'), ' and ', h('strong', {}, '+ Group'), ' buttons → ', h('strong', {}, 'Download Group Category Roster CSV'), '.')),
         h('p', {}, 'No group export? Create groups here and assign the students yourself.'),
-        h('p', { class: 'muted small' }, 'The files are read in your browser and never uploaded. Quiz results are forgotten when you close the tab; '
+        h('p', { class: 'muted small' }, 'The files are read in your browser and never uploaded. Results are forgotten when you close the tab; '
           + 'the groups are remembered in this browser until you clear them.')),
       dropZone({
-        title: 'Open quiz results and groups', accept: '.csv,text/csv', multiple: true,
-        hint: 'Drop Student Analysis reports and a group set export (.csv) here, or click to choose files.',
+        title: 'Open results and groups', accept: '.csv,text/csv', multiple: true,
+        hint: 'Drop Student Analysis reports and a Group Category Roster (.csv) here, or click to choose files.',
         onFile: (f) => this.addFiles([f]),
       }),
       n ? h('p', { class: 'muted small' }, `${n} group${n === 1 ? '' : 's'} remembered from last time (${Object.keys(this.groups.members).length} students). `,
@@ -123,32 +184,43 @@ export class QuizGroupsView {
   async clearGroups() {
     if (!(await confirmDialog('Clear all groups?', 'This removes every group and assignment from this browser.', 'Clear'))) return;
     this.groups = emptyGroups();
+    this.selected = null;
     this.save();
     this.render();
   }
 
   renderWorkspace() {
-    if (this.view !== 'all' && !this.quizzes.some((q) => q.key === this.view)) this.view = this.quizzes[0].key;
     const bar = h('div', { class: 'ws-bar' },
       h('div', { class: 'ws-title' },
         h('div', { class: 'ws-course' }, 'Quiz results by group'),
-        h('div', { class: 'ws-file muted' }, this.quizzes.map((q) => q.fileName).join(' · '))),
-      h('button', { type: 'button', class: 'btn', onclick: () => this.pickFiles(), title: 'Add Student Analysis reports or a group set export' }, 'Add files…'),
-      h('button', { type: 'button', class: 'btn btn-ghost', title: 'Close the quiz results (the groups are kept)', onclick: () => { this.quizzes = []; this.render(); } }, 'Close'));
+        h('div', { class: 'ws-file muted' }, `${this.quizzes.length} report${this.quizzes.length === 1 ? '' : 's'} · ${this.roster().size} students`)),
+      h('button', { type: 'button', class: 'btn', onclick: () => this.pickFiles(), title: 'Add Student Analysis reports or a Group Category Roster' }, 'Add files…'),
+      h('button', { type: 'button', class: 'btn btn-ghost', title: 'Close the results (the groups are kept)', onclick: () => { this.quizzes = []; this.checked.clear(); this.render(); } }, 'Close'));
     this.sidebar = h('aside', { class: 'sidebar qg-side' });
     this.pane = h('section', { class: 'pane' });
     this.root.append(bar, splitLayout(this.sidebar, this.pane));
+    this.refresh();
+  }
+
+  refresh() {
     this.renderSidebar();
     this.renderPane();
   }
 
-  /* ---- groups (sidebar) ---- */
+  // [group name, student ids]: the groups, then students without one.
+  groupList(roster = this.roster()) {
+    const list = this.groups.groups.map((g) => [g, Object.keys(this.groups.members).filter((id) => this.groups.members[id] === g)]);
+    const rest = [...roster.keys()].filter((id) => !this.groups.members[id]);
+    if (rest.length) list.push([UNASSIGNED, rest]);
+    return list;
+  }
+
+  /* ---- sidebar: choose a group, or edit the groups ---- */
 
   setMember(id, group) {
     if (group) { this.groups.members[id] = group; this.groups.names[id] = this.nameOf(id); } else { delete this.groups.members[id]; delete this.groups.names[id]; }
     this.save();
-    this.renderSidebar();
-    this.renderPane();
+    this.refresh();
   }
 
   addGroup(name) {
@@ -157,8 +229,7 @@ export class QuizGroupsView {
     if (this.groups.groups.includes(name)) { toast(`There is already a group called “${name}”.`, 'warn'); return; }
     this.groups.groups.push(name);
     this.save();
-    this.renderSidebar();
-    this.renderPane();
+    this.refresh();
   }
 
   renameGroup(from, to) {
@@ -167,6 +238,7 @@ export class QuizGroupsView {
     if (this.groups.groups.includes(to)) { toast(`There is already a group called “${to}”.`, 'warn'); return; }
     this.groups.groups = this.groups.groups.map((g) => (g === from ? to : g));
     for (const [id, g] of Object.entries(this.groups.members)) if (g === from) this.groups.members[id] = to;
+    if (this.selected === from) this.selected = to;
     this.save();
   }
 
@@ -176,24 +248,42 @@ export class QuizGroupsView {
     this.groups.groups = this.groups.groups.filter((g) => g !== name);
     for (const [id, g] of Object.entries(this.groups.members)) if (g === name) { delete this.groups.members[id]; delete this.groups.names[id]; }
     this.save();
-    this.renderSidebar();
-    this.renderPane();
+    this.refresh();
   }
 
   renderSidebar() {
     const side = clear(this.sidebar);
     const roster = this.roster();
+    side.append(h('div', { class: 'qg-side-head' }, h('h2', {}, 'Groups'),
+      h('button', { type: 'button', class: 'btn btn-sm' + (this.editing ? ' btn-primary' : ''), onclick: () => { this.editing = !this.editing; this.renderSidebar(); } },
+        this.editing ? 'Done' : 'Edit groups')));
+    if (this.editing) { this.renderEditor(side, roster); return; }
+
+    const list = h('nav', { class: 'outline qg-list', 'aria-label': 'Groups' });
+    for (const [g, ids] of this.groupList(roster)) {
+      list.append(h('button', {
+        type: 'button', class: 'ol-item qg-group' + (this.selected === g ? ' active' : ''),
+        onclick: () => { this.selected = g; this.refresh(); this.pane.scrollTop = 0; },
+      }, h('span', { class: 'ol-label' }, g), h('span', { class: 'muted small' }, String(ids.length))));
+    }
+    if (!this.groups.groups.length) {
+      list.append(h('p', { class: 'muted small pad' }, 'No groups yet. Import the Group Category Roster CSV from Canvas (People → select the group set → ⋮ next to + Import and + Group → Download Group Category Roster CSV), or choose Edit groups to create them.'));
+    }
+    side.append(list);
+  }
+
+  renderEditor(side, roster) {
     const newName = h('input', { type: 'text', class: 'input', placeholder: 'New group name', 'aria-label': 'New group name' });
     const add = () => { this.addGroup(newName.value); newName.value = ''; };
     newName.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
     side.append(
-      h('div', { class: 'qg-side-head' }, h('h2', {}, 'Groups'),
+      h('div', { class: 'qg-tools' },
         h('button', { type: 'button', class: 'btn btn-sm', title: 'Import a Group Category Roster CSV (People → group set → ⋮ → Download Group Category Roster CSV)', onclick: () => this.pickFiles() }, 'Import'),
         h('button', {
           type: 'button', class: 'btn btn-sm', title: 'Download the groups as a CSV', disabled: !this.groups.groups.length,
           onclick: () => downloadBlob(new Blob([groupsToCsv(this.groups, roster)], { type: 'text/csv' }), 'groups.csv'),
         }, 'Export'),
-        h('button', { type: 'button', class: 'btn btn-sm btn-ghost', disabled: !this.groups.groups.length, onclick: () => this.clearGroups() }, 'Clear')),
+        h('button', { type: 'button', class: 'btn btn-sm btn-ghost', disabled: !this.groups.groups.length, onclick: () => this.clearGroups() }, 'Clear all')),
       h('div', { class: 'qg-add' }, newName, h('button', { type: 'button', class: 'btn btn-sm', onclick: add }, 'Add')));
 
     const list = h('div', { class: 'outline qg-list' });
@@ -203,23 +293,20 @@ export class QuizGroupsView {
       const select = h('select', { class: 'qg-select', 'aria-label': `Group for ${this.nameOf(id, roster)}` }, options(group));
       select.addEventListener('change', () => this.setMember(id, select.value));
       const has = roster.has(id);
-      return h('div', { class: 'qg-student' + (has ? '' : ' qg-absent'), title: has ? null : 'No results in the loaded quizzes' },
+      return h('div', { class: 'qg-student' + (has ? '' : ' qg-absent'), title: has ? null : 'No results in the loaded reports' },
         h('span', { class: 'qg-name' }, this.nameOf(id, roster)), select);
     };
     const sortIds = (ids) => ids.sort((a, b) => byText(this.nameOf(a, roster), this.nameOf(b, roster)));
-
-    const unassigned = sortIds([...roster.keys()].filter((id) => !this.groups.members[id]));
-    if (unassigned.length) {
-      list.append(h('details', { class: 'ol-module', open: true },
-        h('summary', {}, `${UNASSIGNED} (${unassigned.length})`), unassigned.map((id) => studentRow(id, ''))));
-    }
-    for (const g of this.groups.groups) {
-      const ids = sortIds(Object.keys(this.groups.members).filter((id) => this.groups.members[id] === g));
+    for (const [g, ids] of this.groupList(roster)) {
+      if (g === UNASSIGNED) {
+        list.append(h('details', { class: 'ol-module', open: true }, h('summary', {}, `${UNASSIGNED} (${ids.length})`), sortIds(ids).map((id) => studentRow(id, ''))));
+        continue;
+      }
       const label = h('span', { class: 'qg-gname' }, `${g} (${ids.length})`);
       const rename = (e) => {
         e.preventDefault();
         const input = h('input', { type: 'text', class: 'input qg-rename', value: g, 'aria-label': `Rename ${g}` });
-        const done = (commit) => { if (commit) this.renameGroup(g, input.value); this.renderSidebar(); this.renderPane(); };
+        const done = (commit) => { if (commit) this.renameGroup(g, input.value); this.refresh(); };
         input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); done(true); } else if (ev.key === 'Escape') done(false); ev.stopPropagation(); });
         input.addEventListener('blur', () => done(true));
         input.addEventListener('click', (ev) => ev.preventDefault());
@@ -231,160 +318,200 @@ export class QuizGroupsView {
         h('summary', { class: 'qg-summary' }, label,
           h('button', { type: 'button', class: 'ol-mod-edit', title: 'Rename group', 'aria-label': `Rename ${g}`, onclick: rename }, '✎'),
           h('button', { type: 'button', class: 'ol-mod-edit', title: 'Delete group', 'aria-label': `Delete ${g}`, onclick: (e) => { e.preventDefault(); this.deleteGroup(g); } }, '×')),
-        ids.length ? ids.map((id) => studentRow(id, g)) : h('p', { class: 'muted small pad' }, 'No students yet. Pick this group next to a student’s name.')));
+        ids.length ? sortIds(ids).map((id) => studentRow(id, g)) : h('p', { class: 'muted small pad' }, 'No students yet. Pick this group next to a student’s name.')));
     }
-    if (!this.groups.groups.length) {
-      list.append(h('p', { class: 'muted small pad' }, 'No groups yet. Import the Group Category Roster CSV from Canvas (People → select the group set → ⋮ next to + Import and + Group → Download Group Category Roster CSV), or add groups above and pick one next to each student.'));
-    }
+    if (!this.groups.groups.length) list.append(h('p', { class: 'muted small pad' }, 'Add a group above, then pick it next to each student.'));
     side.append(list);
   }
 
-  /* ---- results (pane) ---- */
-
-  // Groups in display order: [name, ids]; students without a group last.
-  groupRows(ids) {
-    const rows = this.groups.groups.map((g) => [g, ids.filter((id) => this.groups.members[id] === g)]);
-    const rest = ids.filter((id) => !this.groups.members[id] || !this.groups.groups.includes(this.groups.members[id]));
-    if (rest.length) rows.push([UNASSIGNED, rest]);
-    return rows;
-  }
+  /* ---- pane: one group, the checked dates side by side ---- */
 
   renderPane() {
     const pane = clear(this.pane);
-    const seg = h('div', { class: 'seg qg-seg', role: 'tablist', 'aria-label': 'Quiz' },
-      [...this.quizzes.map((q) => [q.key, q.title]), ...(this.quizzes.length > 1 ? [['all', 'All quizzes']] : [])].map(([key, label]) =>
-        h('button', {
-          type: 'button', role: 'tab', class: 'seg-btn', 'aria-selected': String(this.view === key), title: label,
-          onclick: () => { this.view = key; this.renderPane(); },
-        }, label)));
-    const policy = h('select', { class: 'qg-select', 'aria-label': 'Attempt that counts' },
-      h('option', { value: 'highest', selected: this.policy === 'highest' }, 'Highest attempt'),
-      h('option', { value: 'latest', selected: this.policy === 'latest' }, 'Latest attempt'));
-    policy.addEventListener('change', () => { this.policy = policy.value; this.renderPane(); });
-    const sort = h('select', { class: 'qg-select', 'aria-label': 'Sort groups' },
-      h('option', { value: 'name', selected: this.sort === 'name' }, 'Groups by name'),
-      h('option', { value: 'avg', selected: this.sort === 'avg' }, 'Groups by average'));
-    sort.addEventListener('change', () => { this.sort = sort.value; this.renderPane(); });
-    pane.append(h('div', { class: 'qg-toolbar' }, seg, h('label', { class: 'small' }, 'Counts: ', policy), h('label', { class: 'small' }, 'Sort: ', sort)));
-    if (this.view === 'all') this.renderAll(pane);
-    else this.renderQuiz(pane, this.quizzes.find((q) => q.key === this.view));
-  }
-
-  sortRows(rows, avgOf) {
-    const named = rows.filter(([g]) => g !== UNASSIGNED);
-    const rest = rows.filter(([g]) => g === UNASSIGNED);
-    if (this.sort === 'avg') named.sort((a, b) => (avgOf(b) ?? -Infinity) - (avgOf(a) ?? -Infinity) || byText(a[0], b[0]));
-    else named.sort((a, b) => byText(a[0], b[0]));
-    return [...named, ...rest];
-  }
-
-  renderQuiz(pane, quiz) {
-    const kept = keptResults(quiz, this.policy);
     const roster = this.roster();
-    const qs = quiz.questions;
-    const all = [...kept.values()];
-    const cls = stats(all, qs);
-    const max = quiz.maxScore;
-    const ofMax = (v) => (v === null ? '—' : `${fmt(v)} / ${fmt(max)}`);
-    const rows = this.sortRows(this.groupRows([...kept.keys()]).map(([g, ids]) => [g, ids, stats(ids.map((id) => kept.get(id)), qs)]),
-      ([, , s]) => s.avg);
-    const multi = all.some((r) => r.attemptCount > 1);
+    const groups = this.groupList(roster);
+    if (!groups.some(([g]) => g === this.selected)) this.selected = groups.length ? groups[0][0] : null;
+    const all = this.reports();
+    const shown = all.filter((x) => this.checked.has(x.report.key));
 
-    pane.append(h('h2', { class: 'item-title' }, quiz.title),
-      h('p', { class: 'muted small' }, `${cls.n} student${cls.n === 1 ? '' : 's'} · ${qs.length} question${qs.length === 1 ? '' : 's'} · `
-        + `class average ${ofMax(cls.avg)}${max && cls.avg !== null ? ` (${pct(cls.avg / max)})` : ''} · lowest ${fmt(cls.min)} · highest ${fmt(cls.max)}`
-        + (multi ? ` · some students made several attempts; the ${this.policy} one counts` : '')));
-    if (!this.groups.groups.length) {
-      pane.append(h('p', { class: 'note' }, 'No groups yet. To see the results by group, import the Group Category Roster CSV (People → select the group set → ⋮ → Download Group Category Roster CSV), or create groups in the sidebar.'));
+    // The date checkboxes.
+    pane.append(h('div', { class: 'qg-dates', role: 'group', 'aria-label': 'Results from' },
+      h('span', { class: 'qg-dates-label' }, 'Results from'),
+      all.map(({ report: r, label }) => {
+        const box = h('input', { type: 'checkbox', checked: this.checked.has(r.key) });
+        box.addEventListener('change', () => { if (box.checked) this.checked.add(r.key); else this.checked.delete(r.key); this.renderPane(); });
+        const range = r.first && r.last && longDate(r.first) !== longDate(r.last) ? ` (submitted ${longDate(r.first)} – ${longDate(r.last)})` : '';
+        return h('span', { class: 'qg-date' + (this.checked.has(r.key) ? ' on' : '') },
+          h('label', { title: `${r.title}${range}\n${r.fileName}` }, box, ' ', label),
+          h('button', { type: 'button', class: 'qg-date-x', title: `Remove ${r.fileName}`, 'aria-label': `Remove ${label}`, onclick: () => this.removeReport(r.key) }, '×'));
+      })));
+
+    if (!this.selected) {
+      pane.append(h('p', { class: 'note' }, 'No groups yet. Import the Group Category Roster CSV, or choose Edit groups in the sidebar.'));
+      return;
+    }
+    if (!shown.length) {
+      pane.append(h('p', { class: 'note' }, 'Tick at least one date above.'));
+      return;
     }
 
-    // Groups side by side: averages and the share of points earned per question.
-    const qHead = qs.map((q, i) => h('th', { scope: 'col', class: 'num', title: `${q.text} (${fmt(q.max)} pt${q.max === 1 ? '' : 's'})` }, `Q${i + 1}`));
-    const summaryRow = (label, s, strong) => h('tr', { class: strong ? 'qg-class' : null },
-      h('th', { scope: 'row' }, label), h('td', { class: 'num' }, String(s.n)),
-      h('td', { class: 'num' }, s.avg === null ? '—' : `${fmt(s.avg)}${max ? ` (${pct(s.avg / max)})` : ''}`),
-      h('td', { class: 'num' }, fmt(s.min)), h('td', { class: 'num' }, fmt(s.max)),
-      s.perQuestion.map((v) => h('td', { class: `num qg-cell qg-${band(v)}` }, pct(v))));
-    pane.append(h('h3', { class: 'section-head' }, 'Groups compared'),
-      h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading qg-table' },
-        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Group'), h('th', { scope: 'col', class: 'num' }, 'Students'),
-          h('th', { scope: 'col', class: 'num' }, 'Average'), h('th', { scope: 'col', class: 'num' }, 'Lowest'), h('th', { scope: 'col', class: 'num' }, 'Highest'), qHead)),
-        h('tbody', {}, rows.map(([g, , s]) => summaryRow(g, s))),
-        h('tfoot', {}, summaryRow('Class', cls, true)))),
-      h('p', { class: 'muted small' }, 'Per question: the share of the available points the group earned. Hover a question number to read it.'));
+    // Questions asked on the checked dates, and which of them return.
+    const { questions: lined } = lineUp(this.quizzes);
+    const keys = new Set(shown.map((x) => x.report.key));
+    const questions = lined.map((qn) => ({ ...qn, dates: [...qn.at.keys()].filter((k) => keys.has(k)).length })).filter((qn) => qn.dates);
+    const returning = questions.filter((qn) => qn.dates > 1).length;
+    const byStudent = new Map(shown.map((x) => [x.report.key, attemptsByStudent(x.report)]));
+    const ids = (groups.find(([g]) => g === this.selected) || [null, []])[1]
+      .slice().sort((a, b) => byText(this.nameOf(a, roster), this.nameOf(b, roster)));
+    const q = this.search.trim().toLowerCase();
+    const multiAttempt = ids.some((id) => [...byStudent.values()].some((m) => (m.get(id) || []).length > 1));
 
-    // Each group's members.
-    for (const [g, ids, s] of rows) {
-      const missing = g === UNASSIGNED ? [] : Object.keys(this.groups.members).filter((id) => this.groups.members[id] === g && !kept.has(id));
-      const box = h('details', { class: 'rubric-box', open: true },
-        h('summary', {}, `${g} · ${ids.length} student${ids.length === 1 ? '' : 's'} · average ${ofMax(s.avg)}`));
-      if (ids.length) {
-        const sorted = [...ids].sort((a, b) => byText(this.nameOf(a, roster), this.nameOf(b, roster)));
-        box.append(h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading qg-table' },
-          h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Student'), qHead.map((x) => x.cloneNode(true)), h('th', { scope: 'col', class: 'num' }, 'Score'))),
-          h('tbody', {}, sorted.map((id) => {
-            const r = kept.get(id);
-            return h('tr', {},
-              h('th', { scope: 'row' }, r.name, r.attemptCount > 1 ? h('span', { class: 'muted small' }, ` · ${r.attemptCount} attempts`) : null),
-              r.answers.map((a, i) => {
-                const v = a.points === null || !qs[i].max ? null : a.points / qs[i].max;
-                return h('td', { class: `num qg-cell qg-${band(v)}`, title: a.text ? `Answer: ${a.text}` : 'No answer' }, fmt(a.points));
-              }),
-              h('td', { class: 'num' }, h('strong', {}, fmt(r.score))));
-          })),
-          h('tfoot', {}, h('tr', {}, h('th', { scope: 'row' }, 'Group average'),
-            s.perQuestion.map((v) => h('td', { class: 'num' }, pct(v))), h('td', { class: 'num' }, fmt(s.avg)))))));
-      }
-      if (missing.length) {
-        box.append(h('p', { class: 'muted small' }, 'No results for: ', missing.map((id) => this.nameOf(id, roster)).sort(byText).join(', ')));
-      }
-      pane.append(box);
+    // Toolbar: view, attempts, search, returning questions.
+    const seg = h('div', { class: 'seg', role: 'tablist', 'aria-label': 'View' },
+      [['full', 'Full questions'], ['q', 'Q view']].map(([m, label]) => h('button', {
+        type: 'button', role: 'tab', class: 'seg-btn', 'aria-selected': String(this.mode === m),
+        onclick: () => { this.mode = m; writeMode(m); this.renderPane(); },
+      }, label)));
+    const attempt = h('select', { class: 'qg-select', 'aria-label': 'Attempts to show' },
+      ATTEMPTS.map(([v, label]) => h('option', { value: v, selected: this.attempt === v }, label)));
+    attempt.addEventListener('change', () => { this.attempt = attempt.value; this.renderPane(); });
+    const search = h('input', { type: 'search', class: 'input qg-search', placeholder: 'Search questions and answers…', value: this.search, 'aria-label': 'Search questions and answers' });
+    search.addEventListener('input', () => {
+      this.search = search.value;
+      const at = search.selectionStart;
+      this.renderPane();
+      const again = this.pane.querySelector('.qg-search');
+      if (again) { again.focus(); again.setSelectionRange(at, at); }
+    });
+    const ret = h('input', { type: 'checkbox', checked: this.onlyReturning, disabled: !returning });
+    ret.addEventListener('change', () => { this.onlyReturning = ret.checked; this.renderPane(); });
+    pane.append(h('div', { class: 'qg-toolbar' }, seg,
+      h('label', { class: 'small qg-check', title: multiAttempt ? 'Which attempt to show when a student made several' : 'Nobody in this group made more than one attempt' }, 'Show: ', attempt),
+      search,
+      shown.length > 1 ? h('label', { class: 'small qg-check', title: 'Questions asked on more than one of the checked dates' }, ret, ` Only returning questions (${returning})`) : null));
+
+    const absent = ids.filter((id) => ![...byStudent.values()].some((m) => m.has(id)));
+    pane.append(h('h2', { class: 'item-title' }, this.selected),
+      h('p', { class: 'muted small' }, `${ids.length} student${ids.length === 1 ? '' : 's'} · ${questions.length} question${questions.length === 1 ? '' : 's'}`
+        + (shown.length > 1 ? ` · ${shown.length} dates, ${returning} returning question${returning === 1 ? '' : 's'}` : ` · ${shown[0].label}`)
+        + (multiAttempt ? ' · some students made several attempts' : '')
+        + (absent.length ? ` · no results on these dates for ${absent.map((id) => this.nameOf(id, roster)).join(', ')}` : '')));
+    if (!ids.length) { pane.append(h('p', { class: 'muted' }, 'This group has no students yet.')); return; }
+
+    // The attempts that count for student id on report x: [] when none.
+    const results = (x, id) => pick(byStudent.get(x.report.key).get(id), this.attempt);
+    // Their answers to question qn: [{ text, points, attemptNo, attemptCount }], or null.
+    const answers = (qn, x, id) => {
+      const i = qn.at.get(x.report.key);
+      const rs = results(x, id);
+      if (i === undefined || !rs.length) return null;
+      return rs.map((r) => ({ ...r.answers[i], attemptNo: r.attemptNo, attemptCount: r.attemptCount }));
+    };
+    let list = this.onlyReturning ? questions.filter((qn) => qn.dates > 1) : questions;
+    if (q) {
+      list = list.filter((qn) => qn.text.toLowerCase().includes(q)
+        || shown.some((x) => ids.some((id) => (answers(qn, x, id) || []).some((a) => a.text.toLowerCase().includes(q)))));
     }
+    if (!list.length) { pane.append(h('p', { class: 'muted' }, q ? 'No question or answer matches the search.' : 'No questions to show.')); return; }
 
-    pane.append(h('details', { class: 'rubric-box' }, h('summary', {}, `Questions (${qs.length})`),
-      h('ol', { class: 'qg-questions' }, qs.map((q, i) => h('li', {}, q.text,
-        h('span', { class: 'muted small' }, ` · ${fmt(q.max)} pt${q.max === 1 ? '' : 's'} · class ${pct(cls.perQuestion[i])}`))))));
+    const ctx = { roster, shown, ids, answers, results, q, numberOf: new Map(questions.map((qn, i) => [qn.key, i + 1])) };
+    if (this.mode === 'q') this.renderQView(pane, list, ctx);
+    else this.renderFull(pane, list, ctx);
   }
 
-  // Several quizzes: each group's average per quiz, as a share of the maximum score.
-  renderAll(pane) {
-    const roster = this.roster();
-    const per = this.quizzes.map((q) => ({ q, kept: keptResults(q, this.policy) }));
-    const share = (results, q) => {
-      const s = stats(results, q.questions);
-      return s.avg === null || !q.maxScore ? null : s.avg / q.maxScore;
-    };
-    const mean = (list) => { const v = list.filter((x) => x !== null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
-    const line = (ids) => {
-      const cells = per.map(({ q, kept }) => share(ids.filter((id) => kept.has(id)).map((id) => kept.get(id)), q));
-      return { cells, overall: mean(cells) };
-    };
-    const rows = this.sortRows(this.groupRows([...roster.keys()]).map(([g, ids]) => [g, ids, line(ids)]), ([, , l]) => l.overall);
-    const cls = line([...roster.keys()]);
-    const cells = (l) => [...l.cells.map((v) => h('td', { class: `num qg-cell qg-${band(v)}` }, pct(v))), h('td', { class: 'num' }, h('strong', {}, pct(l.overall)))];
-    const head = (first) => h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, first), per.map(({ q }) => h('th', { scope: 'col', class: 'num', title: q.title }, q.title)),
-      h('th', { scope: 'col', class: 'num' }, 'Overall')));
-
-    pane.append(h('h2', { class: 'item-title' }, 'All quizzes'),
-      h('p', { class: 'muted small' }, `${this.quizzes.length} quizzes · ${roster.size} students. Each cell is the average score as a share of the quiz’s maximum; Overall is the mean of those.`),
-      h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading qg-table' }, head('Group'),
-        h('tbody', {}, rows.map(([g, , l]) => h('tr', {}, h('th', { scope: 'row' }, g), cells(l)))),
-        h('tfoot', {}, h('tr', { class: 'qg-class' }, h('th', { scope: 'row' }, 'Class'), cells(cls))))));
-
-    for (const [g, ids] of rows) {
-      const sorted = [...ids].sort((a, b) => byText(this.nameOf(a, roster), this.nameOf(b, roster)));
-      pane.append(h('details', { class: 'rubric-box' }, h('summary', {}, `${g} (${ids.length})`),
-        h('div', { class: 'rubric-wrap' }, h('table', { class: 'grading qg-table' }, head('Student'),
-          h('tbody', {}, sorted.map((id) => {
-            const l = line([id]);
-            return h('tr', {}, h('th', { scope: 'row' }, this.nameOf(id, roster)),
-              per.map(({ q, kept }) => {
-                const r = kept.get(id);
-                const v = r && r.score !== null && q.maxScore ? r.score / q.maxScore : null;
-                return h('td', { class: `num qg-cell qg-${band(v)}`, title: r ? `${fmt(r.score)} / ${fmt(q.maxScore)}` : 'No result' }, r ? fmt(r.score) : '—');
-              }),
-              h('td', { class: 'num' }, h('strong', {}, pct(l.overall))));
-          }))))));
+  // Points chip, with the change since the answer before (previous date or attempt).
+  pointsChip(a, max, prev) {
+    if (!a || a.points === null || a.points === undefined) return null;
+    const v = max ? a.points / max : null;
+    let trend = null;
+    if (prev && prev.points !== null && prev.points !== undefined) {
+      const d = a.points - prev.points;
+      trend = d > 0 ? h('span', { class: 'qg-up', title: `Up ${fmt(d)} from the answer before` }, '▲')
+        : d < 0 ? h('span', { class: 'qg-down', title: `Down ${fmt(-d)} from the answer before` }, '▼') : null;
     }
+    return h('span', { class: `qg-pts qg-${band(v)}` }, fmt(a.points), max ? ` / ${fmt(max)}` : '', trend ? [' ', trend] : null);
+  }
+
+  attemptTag(a) {
+    return a.attemptCount > 1 ? h('span', { class: 'qg-attempt', title: `Attempt ${a.attemptNo} of ${a.attemptCount}` }, `Attempt ${a.attemptNo}/${a.attemptCount}`) : null;
+  }
+
+  // Every question in full, each student's answers from the checked dates side by side.
+  renderFull(pane, list, { roster, shown, ids, answers, q, numberOf }) {
+    for (const qn of list) {
+      const card = h('section', { class: 'qg-question', id: 'qg-q' + numberOf.get(qn.key) });
+      card.append(h('div', { class: 'qg-qhead' },
+        h('span', { class: 'qg-qnum' }, `Q${numberOf.get(qn.key)}`),
+        h('div', { class: 'qg-qtext' }, highlight(qn.text, q)),
+        h('div', { class: 'qg-qmeta' },
+          qn.max ? h('span', { class: 'muted small' }, `${fmt(qn.max)} pt${qn.max === 1 ? '' : 's'}`) : null,
+          shown.length > 1 ? (qn.dates > 1 ? h('span', { class: 'badge badge-return', title: 'Asked on several of the checked dates' }, `Returning · ${qn.dates} dates`)
+            : h('span', { class: 'muted small' }, `Only ${shown.find((x) => qn.at.has(x.report.key)).short}`)) : null)));
+      const cols = shown.filter((x) => qn.at.has(x.report.key));
+      const table = h('table', { class: 'qg-answers' + (cols.length > 1 ? ' qg-multi' : ''), style: `--cols:${cols.length}` },
+        cols.length > 1 ? h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Student'), cols.map((x) => h('th', { scope: 'col' }, x.short)))) : null,
+        h('tbody', {}, ids.map((id) => {
+          let prev = null;
+          return h('tr', {}, h('th', { scope: 'row' }, this.nameOf(id, roster)), cols.map((x) => {
+            const list = answers(qn, x, id);
+            if (!list) return h('td', {}, h('span', { class: 'muted small' }, 'No result'));
+            return h('td', {}, list.map((a) => {
+              const same = prev && a.text && prev.text === a.text;
+              const block = h('div', { class: 'qg-ans' },
+                a.text ? h('div', { class: 'qg-text' }, highlight(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
+                h('div', { class: 'qg-foot' }, this.attemptTag(a), this.pointsChip(a, qn.max, prev),
+                  a.text && words(a.text) > 3 ? h('span', { class: 'muted small' }, `${words(a.text)} words`) : null,
+                  same ? h('span', { class: 'muted small', title: 'Exactly the same answer as the one before' }, 'same as before') : null));
+              prev = a;
+              return block;
+            }));
+          }));
+        })));
+      card.append(h('div', { class: 'qg-wrap' }, table));
+      pane.append(card);
+    }
+  }
+
+  // Compact: Q1, Q2, … as columns (one per checked date), answers clipped.
+  renderQView(pane, list, { roster, shown, ids, answers, results, q, numberOf }) {
+    const multi = shown.length > 1;
+    const graded = shown.some((x) => x.report.maxScore > 0);
+    const open = (qn) => {
+      this.mode = 'full'; writeMode('full'); this.renderPane();
+      const el = this.pane.querySelector('#qg-q' + numberOf.get(qn.key));
+      if (el && el.scrollIntoView) el.scrollIntoView({ block: 'start' });
+    };
+    const colsOf = (qn) => shown.filter((x) => qn.at.has(x.report.key));
+    const head1 = h('tr', {}, h('th', { scope: 'col', rowspan: multi ? '2' : null }, 'Student'),
+      list.map((qn) => h('th', { scope: 'colgroup', colspan: String(colsOf(qn).length), class: 'qg-qcol' + (qn.dates > 1 && multi ? ' qg-ret' : ''), title: qn.text },
+        h('button', { type: 'button', class: 'linklike', onclick: () => open(qn) }, `Q${numberOf.get(qn.key)}`))),
+      graded ? h('th', { scope: 'colgroup', colspan: String(shown.length), class: 'num' }, 'Score') : null);
+    const head2 = multi ? h('tr', {}, list.flatMap((qn) => colsOf(qn).map((x) => h('th', { scope: 'col', class: 'qg-sub' }, x.short))),
+      graded ? shown.map((x) => h('th', { scope: 'col', class: 'qg-sub num' }, x.short)) : null) : null;
+    const body = ids.map((id) => h('tr', {}, h('th', { scope: 'row' }, this.nameOf(id, roster)),
+      list.flatMap((qn) => {
+        let prev = null;
+        return colsOf(qn).map((x) => {
+          const as = answers(qn, x, id);
+          if (!as) return h('td', { class: 'qg-qcell' }, h('span', { class: 'muted' }, '—'));
+          const full = as.map((a) => (a.attemptCount > 1 ? `Attempt ${a.attemptNo}/${a.attemptCount}: ` : '') + (a.text || 'No answer')).join('\n\n');
+          return h('td', { class: 'qg-qcell', title: full }, as.map((a) => {
+            const el = h('div', { class: 'qg-qans' }, this.attemptTag(a),
+              a.text ? h('div', { class: 'qg-clip' }, highlight(a.text, q)) : h('span', { class: 'muted small' }, 'No answer'),
+              this.pointsChip(a, qn.max, prev));
+            prev = a;
+            return el;
+          }));
+        });
+      }),
+      graded ? shown.map((x) => {
+        const rs = results(x, id);
+        return h('td', { class: 'num' }, rs.length ? h('strong', {}, rs.map((r) => fmt(r.score)).join(' → ')) : '—');
+      }) : null));
+    pane.append(h('div', { class: 'qg-wrap' }, h('table', { class: 'qg-qtable' }, h('thead', {}, head1, head2), h('tbody', {}, body))),
+      h('p', { class: 'muted small' }, 'Hover an answer to read all of it, or click a question number to open it in full.'),
+      h('details', { class: 'rubric-box', open: true }, h('summary', {}, `Questions (${list.length})`),
+        h('ol', { class: 'qg-questions' }, list.map((qn) => h('li', { value: String(numberOf.get(qn.key)) }, highlight(qn.text, q),
+          multi && qn.dates > 1 ? [' ', h('span', { class: 'badge badge-return' }, `Returning · ${qn.dates}`)] : null)))));
   }
 }
