@@ -459,9 +459,17 @@ export class QuizGroupsView {
     const absent = ids.filter((id) => ![...byStudent.values()].some((m) => m.has(id)));
     pane.append(h('h2', { class: 'item-title' }, this.selected),
       h('p', { class: 'muted small' }, `${ids.length} student${ids.length === 1 ? '' : 's'} · ${questions.length} question${questions.length === 1 ? '' : 's'}`
-        + (shown.length > 1 ? ` · ${shown.length} dates, ${returning} returning question${returning === 1 ? '' : 's'}` : ` · ${shown[0].label}`)
+        + (shown.length > 1 ? ` · ${shown.length} files, ${returning} returning question${returning === 1 ? '' : 's'}` : ` · ${shown[0].label}`)
         + (multiAttempt ? ' · some students made several attempts' : '')
-        + (absent.length ? ` · no results on these dates for ${absent.map((id) => this.nameOf(id, roster)).join(', ')}` : '')));
+        + (absent.length ? ` · no results in these files for ${absent.map((id) => this.nameOf(id, roster)).join(', ')}` : '')));
+    if (this.mode !== 'cal') {
+      pane.append(h('p', { class: 'note qg-median' },
+        shown.length > 1 ? 'Each column is one file. ' : 'The date is the file’s. ',
+        'A file is labelled with its ', h('strong', {}, 'median submission date'),
+        ': half of its answers were submitted on or before that day and half on or after. Students submit on different days, so the median stands for the file as a whole. '
+        + 'Every student’s answer sits in their file’s column, whatever day they submitted. Hover a date for the file name and the full range of submission dates, '
+        + 'and hover an answer to see when it was submitted.'));
+    }
     if (!ids.length) { pane.append(h('p', { class: 'muted' }, 'This group has no students yet.')); return; }
 
     // The attempts that count for student id on report x: [] when none.
