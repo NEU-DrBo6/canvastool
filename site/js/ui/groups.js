@@ -1,4 +1,4 @@
-// "Quiz Results by Group" view: Canvas Student Analysis reports, one group at
+// "Quiz Analysis" view: Canvas Student Analysis reports, one group at
 // a time. Groups come from a Canvas Group Category Roster CSV or are defined
 // here. Several reports (results from different dates, or weekly copies of a
 // survey) are shown side by side, question by question, so answers to a
@@ -78,6 +78,8 @@ export class QuizGroupsView {
     this.editing = false;       // the sidebar edits the groups
     this.search = '';
     this.onlyReturning = false;
+    this.filter = '';           // the sidebar's student filter
+    this.focusStudent = null;   // a student picked from the filter, highlighted
     this.render();
   }
 
@@ -161,7 +163,7 @@ export class QuizGroupsView {
     const n = this.groups.groups.length;
     this.root.append(h('div', { class: 'start start-compare' },
       h('div', { class: 'start-text' },
-        h('h1', {}, 'Quiz results by group'),
+        h('h1', {}, 'Quiz analysis'),
         h('p', {}, 'Read a group’s answers question by question, and follow their progress: open the results of a quiz or survey from several dates and compare them side by side.'),
         h('p', {}, 'You need two kinds of CSV file from Canvas:'),
         h('ol', { class: 'qg-steps' },
@@ -192,7 +194,7 @@ export class QuizGroupsView {
   renderWorkspace() {
     const bar = h('div', { class: 'ws-bar' },
       h('div', { class: 'ws-title' },
-        h('div', { class: 'ws-course' }, 'Quiz results by group'),
+        h('div', { class: 'ws-course' }, 'Quiz analysis'),
         h('div', { class: 'ws-file muted' }, `${this.quizzes.length} report${this.quizzes.length === 1 ? '' : 's'} · ${this.roster().size} students`)),
       h('button', { type: 'button', class: 'btn', onclick: () => this.pickFiles(), title: 'Add Student Analysis reports or a Group Category Roster' }, 'Add files…'),
       h('button', { type: 'button', class: 'btn btn-ghost', title: 'Close the results (the groups are kept)', onclick: () => { this.quizzes = []; this.checked.clear(); this.render(); } }, 'Close'));
@@ -253,23 +255,61 @@ export class QuizGroupsView {
 
   renderSidebar() {
     const side = clear(this.sidebar);
-    const roster = this.roster();
     side.append(h('div', { class: 'qg-side-head' }, h('h2', {}, 'Groups'),
       h('button', { type: 'button', class: 'btn btn-sm' + (this.editing ? ' btn-primary' : ''), onclick: () => { this.editing = !this.editing; this.renderSidebar(); } },
         this.editing ? 'Done' : 'Edit groups')));
-    if (this.editing) { this.renderEditor(side, roster); return; }
+    // The filter stays put while the list below it is redrawn, so it keeps focus.
+    const filter = h('input', { type: 'search', class: 'input', placeholder: 'Find a student or group…', value: this.filter, 'aria-label': 'Find a student or group' });
+    filter.addEventListener('input', () => { this.filter = filter.value; this.renderSideBody(); });
+    filter.addEventListener('keydown', (e) => { if (e.key === 'Escape' && filter.value) { e.preventDefault(); filter.value = ''; this.filter = ''; this.renderSideBody(); } });
+    this.sideBody = h('div', { class: 'qg-side-body' });
+    side.append(filter, this.sideBody);
+    this.renderSideBody();
+  }
 
+  // Does student id (or group g) match the sidebar filter?
+  matcher(roster) {
+    const f = this.filter.trim().toLowerCase();
+    return {
+      f,
+      student: (id) => !f || this.nameOf(id, roster).toLowerCase().includes(f),
+      group: (g) => !f || g.toLowerCase().includes(f),
+    };
+  }
+
+  renderSideBody() {
+    const body = clear(this.sideBody);
+    const roster = this.roster();
+    if (this.editing) { this.renderEditor(body, roster); return; }
+
+    const { f, student, group } = this.matcher(roster);
     const list = h('nav', { class: 'outline qg-list', 'aria-label': 'Groups' });
+    let any = false;
     for (const [g, ids] of this.groupList(roster)) {
+      const hits = f ? ids.filter(student).sort((a, b) => byText(this.nameOf(a, roster), this.nameOf(b, roster))) : [];
+      if (f && !group(g) && !hits.length) continue;
+      any = true;
       list.append(h('button', {
         type: 'button', class: 'ol-item qg-group' + (this.selected === g ? ' active' : ''),
-        onclick: () => { this.selected = g; this.refresh(); this.pane.scrollTop = 0; },
+        onclick: () => { this.selected = g; this.focusStudent = null; this.refresh(); this.pane.scrollTop = 0; },
       }, h('span', { class: 'ol-label' }, g), h('span', { class: 'muted small' }, String(ids.length))));
+      // Matching students, under their group: open the group with the student highlighted.
+      for (const id of hits) {
+        list.append(h('button', {
+          type: 'button', class: 'ol-item qg-hit' + (this.selected === g && this.focusStudent === id ? ' active' : ''), style: '--depth:1',
+          onclick: () => {
+            this.selected = g; this.focusStudent = id; this.refresh();
+            const row = this.pane.querySelector('.qg-focus');
+            if (row && row.scrollIntoView) row.scrollIntoView({ block: 'center' });
+          },
+        }, h('span', { class: 'ol-label' }, this.nameOf(id, roster))));
+      }
     }
+    if (f && !any) list.append(h('p', { class: 'muted small pad' }, 'No student or group matches.'));
     if (!this.groups.groups.length) {
       list.append(h('p', { class: 'muted small pad' }, 'No groups yet. Import the Group Category Roster CSV from Canvas (People → select the group set → ⋮ next to + Import and + Group → Download Group Category Roster CSV), or choose Edit groups to create them.'));
     }
-    side.append(list);
+    body.append(list);
   }
 
   renderEditor(side, roster) {
@@ -297,7 +337,13 @@ export class QuizGroupsView {
         h('span', { class: 'qg-name' }, this.nameOf(id, roster)), select);
     };
     const sortIds = (ids) => ids.sort((a, b) => byText(this.nameOf(a, roster), this.nameOf(b, roster)));
-    for (const [g, ids] of this.groupList(roster)) {
+    const { f, student, group } = this.matcher(roster);
+    let any = false;
+    for (const [g, all] of this.groupList(roster)) {
+      // Filtered: the matching students, or the whole group when its name matches.
+      const ids = f && !group(g) ? all.filter(student) : all;
+      if (f && !ids.length && !group(g)) continue;
+      any = true;
       if (g === UNASSIGNED) {
         list.append(h('details', { class: 'ol-module', open: true }, h('summary', {}, `${UNASSIGNED} (${ids.length})`), sortIds(ids).map((id) => studentRow(id, ''))));
         continue;
@@ -320,6 +366,7 @@ export class QuizGroupsView {
           h('button', { type: 'button', class: 'ol-mod-edit', title: 'Delete group', 'aria-label': `Delete ${g}`, onclick: (e) => { e.preventDefault(); this.deleteGroup(g); } }, '×')),
         ids.length ? sortIds(ids).map((id) => studentRow(id, g)) : h('p', { class: 'muted small pad' }, 'No students yet. Pick this group next to a student’s name.')));
     }
+    if (f && !any) list.append(h('p', { class: 'muted small pad' }, 'No student or group matches.'));
     if (!this.groups.groups.length) list.append(h('p', { class: 'muted small pad' }, 'Add a group above, then pick it next to each student.'));
     side.append(list);
   }
@@ -337,6 +384,10 @@ export class QuizGroupsView {
     // The date checkboxes.
     pane.append(h('div', { class: 'qg-dates', role: 'group', 'aria-label': 'Results from' },
       h('span', { class: 'qg-dates-label' }, 'Results from'),
+      h('span', { class: 'qg-dates-all' },
+        h('button', { type: 'button', class: 'linklike small', disabled: this.checked.size === all.length, onclick: () => { for (const x of all) this.checked.add(x.report.key); this.renderPane(); } }, 'All'),
+        ' · ',
+        h('button', { type: 'button', class: 'linklike small', disabled: !this.checked.size, onclick: () => { this.checked.clear(); this.renderPane(); } }, 'None')),
       all.map(({ report: r, label }) => {
         const box = h('input', { type: 'checkbox', checked: this.checked.has(r.key) });
         box.addEventListener('change', () => { if (box.checked) this.checked.add(r.key); else this.checked.delete(r.key); this.renderPane(); });
@@ -452,7 +503,7 @@ export class QuizGroupsView {
         cols.length > 1 ? h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Student'), cols.map((x) => h('th', { scope: 'col' }, x.short)))) : null,
         h('tbody', {}, ids.map((id) => {
           let prev = null;
-          return h('tr', {}, h('th', { scope: 'row' }, this.nameOf(id, roster)), cols.map((x) => {
+          return h('tr', { class: id === this.focusStudent ? 'qg-focus' : null }, h('th', { scope: 'row' }, this.nameOf(id, roster)), cols.map((x) => {
             const list = answers(qn, x, id);
             if (!list) return h('td', {}, h('span', { class: 'muted small' }, 'No result'));
             return h('td', {}, list.map((a) => {
@@ -488,7 +539,7 @@ export class QuizGroupsView {
       graded ? h('th', { scope: 'colgroup', colspan: String(shown.length), class: 'num' }, 'Score') : null);
     const head2 = multi ? h('tr', {}, list.flatMap((qn) => colsOf(qn).map((x) => h('th', { scope: 'col', class: 'qg-sub' }, x.short))),
       graded ? shown.map((x) => h('th', { scope: 'col', class: 'qg-sub num' }, x.short)) : null) : null;
-    const body = ids.map((id) => h('tr', {}, h('th', { scope: 'row' }, this.nameOf(id, roster)),
+    const body = ids.map((id) => h('tr', { class: id === this.focusStudent ? 'qg-focus' : null }, h('th', { scope: 'row' }, this.nameOf(id, roster)),
       list.flatMap((qn) => {
         let prev = null;
         return colsOf(qn).map((x) => {

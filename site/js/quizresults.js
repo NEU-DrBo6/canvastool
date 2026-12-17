@@ -1,4 +1,4 @@
-// Quiz results by group: reads Canvas "Student Analysis" reports (CSV) and
+// Quiz analysis: reads Canvas "Student Analysis" reports (CSV) and
 // works out per-group statistics. Groups are not in Canvas exports or reports,
 // so they are defined in the browser (or imported from a CSV) and only the
 // student id -> group name mapping is kept, in localStorage.

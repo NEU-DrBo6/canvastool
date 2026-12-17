@@ -363,7 +363,7 @@ kbd { font-family: var(--mono); font-size: 11px; line-height: 1; padding: 2px 5p
   .privacy { display: none; }
 }
 
-/* Quiz results by group */
+/* Quiz analysis */
 .qg-steps { font-size: 16px; padding-left: 22px; }
 .qg-steps li { margin-bottom: 8px; }
 .qg-side { overflow: hidden; }
@@ -383,6 +383,11 @@ kbd { font-family: var(--mono); font-size: 11px; line-height: 1; padding: 2px 5p
 .qg-select { font: inherit; font-size: 13px; padding: 2px 4px; border: 1px solid var(--line-strong); border-radius: 5px; background: #fff; max-width: 160px; }
 
 .qg-dates { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 0 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.qg-dates-all { color: var(--muted); font-size: 13px; margin-right: 6px; }
+.qg-dates-all .linklike:disabled { color: var(--muted); text-decoration: none; cursor: default; }
+.qg-side-body { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+.qg-hit .ol-label { font-size: 13px; color: var(--ink); }
+table.qg-answers tr.qg-focus > *, table.qg-qtable tr.qg-focus > * { background: #fff8db; }
 .qg-dates-label { font-size: 13px; font-weight: 650; color: var(--muted); margin-right: 4px; }
 .qg-date { display: inline-flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 999px; background: #fff; font-size: 13px; }
 .qg-date.on { background: #eaf2fc; border-color: #9cc1ea; }
